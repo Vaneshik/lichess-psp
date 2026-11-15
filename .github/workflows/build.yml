@@ -1,0 +1,25 @@
+name: Build and test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Host regression tests
+        run: make test HOST_CFLAGS='-O1 -g -std=c99 -Wall -Wextra -Werror -fsanitize=undefined'
+      - name: Build native PSP executable
+        run: >-
+          docker run --rm -v "$PWD:/source" -w /source
+          pspdev/pspdev@sha256:ee385df3aa783189d5a033af5eb1d4a9cdd93718fb8bf652ec7bb48e54038a8b
+          make -j2
+      - name: Package public release
+        run: python3 tools/package.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lichess-psp
+          path: dist/*.zip
+          if-no-files-found: error

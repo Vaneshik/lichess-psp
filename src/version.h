@@ -1,0 +1,9 @@
+#ifndef PSP_LICHESS_VERSION_H
+#define PSP_LICHESS_VERSION_H
+#define APP_VERSION "0.6.2"
+#ifdef PSP_LICHESS_TEST_API_ORIGIN
+#define APP_USER_AGENT "PSP-LICHESS-TEST-BUILD/" APP_VERSION
+#else
+#define APP_USER_AGENT "PSP-Lichess/" APP_VERSION " (native Board API client)"
+#endif
+#endif
