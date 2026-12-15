@@ -1,6 +1,7 @@
-#include "app.h"
-#include "version.h"
+#include "ui.h"
 #include <ctype.h>
+#include <math.h>
+#include <pspaudio.h>
 #include <pspctrl.h>
 #include <pspdebug.h>
 #include <pspdisplay.h>
@@ -10,36 +11,46 @@
 #include <string.h>
 #include <unistd.h>
 
-PSP_MODULE_INFO("PSP Lichess", 0, 0, 6);
+PSP_MODULE_INFO("PSP Lichess", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 /* Leave real user-partition memory for Sony network PRXs, pools and threads. */
 PSP_HEAP_SIZE_KB(10 * 1024);
 PSP_MAIN_THREAD_STACK_SIZE_KB(128);
 
-#define RGB(r, g, b) ((unsigned int)((r) | ((g) << 8) | ((b) << 16) | 0xff000000))
-#define BG RGB(19, 27, 32)
-#define FG RGB(226, 234, 232)
-#define MUTED RGB(142, 161, 164)
-#define ACCENT RGB(107, 210, 166)
-#define GOLD RGB(246, 197, 92)
-/* Compose in cached RAM: repeated tiny uncached VRAM writes are slow on hardware. */
-static u32 canvas[512 * 272] __attribute__((aligned(64)));
-static u32 *fb = canvas;
-/* pspDebugScreenInit displays buffer 0; start by drawing into buffer 1. */
-static int frame = 1;
-static int flipped, cursor = 12, selected = -1, view = 1, menu_index;
-static int promotion, promotion_to, promotion_choice, confirm_action, wait_list;
-static int observed_revision = -1, last_live_ply = -1;
+UI ui = {.view = HOME,
+         .selected = -1,
+         .cursor = 12,
+         .show_targets = 1,
+         .sound = 1,
+         .options = {OPPONENT_HUMAN, 0, 0, 1, 0}};
+static LocalGame local_game;
+static View back_view;
+static int back_index, wait_revision;
+static int observed_revision = -1, last_ply = -1, prefs_changed;
 static char observed_game[16];
-static GameOptions new_options = {OPPONENT_HUMAN, 0, 0, 1, 0};
-static char local_message[80];
-static unsigned int local_until;
+static char expected_offer;
+static int channel = -1;
+static short sounds[2][4096] __attribute__((aligned(64)));
+
+static void audio_init(void) {
+    channel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, 4096, PSP_AUDIO_FORMAT_MONO);
+    if (channel < 0)
+        return;
+    for (int i = 0; i < 4096; ++i) {
+        float t = (float)i / 44100, fade = 1 - (float)i / 4096;
+        float phase = 6.2831853f * t;
+        sounds[0][i] = (short)(fade * fade * fade *
+                               (7000 * sinf(phase * 420) + 3200 * sinf(phase * 937) +
+                                2300 * sinf(phase * 1660)));
+        sounds[1][i] = (short)(fade * (6200 * sinf(phase * 660) + 4800 * sinf(phase * 990)));
+    }
+}
+static void sound(int finished) {
+    if (ui.sound && channel >= 0)
+        sceAudioOutput(channel, PSP_AUDIO_VOLUME_MAX, sounds[!!finished]);
+}
 static unsigned int milliseconds(void) {
     return (unsigned int)(sceKernelGetSystemTimeWide() / 1000);
-}
-static void hint(const char *s) {
-    snprintf(local_message, sizeof(local_message), "%s", s);
-    local_until = milliseconds() + 4000;
 }
 static int exit_callback(int a, int b, void *c) {
     (void)a;
@@ -57,248 +68,6 @@ static int callbacks(SceSize args, void *argp) {
     sceKernelSleepThreadCB();
     return 0;
 }
-static void rect(int x, int y, int w, int h, unsigned int color) {
-    if (x < 0) {
-        w += x;
-        x = 0;
-    }
-    if (y < 0) {
-        h += y;
-        y = 0;
-    }
-    if (x + w > 480)
-        w = 480 - x;
-    if (y + h > 272)
-        h = 272 - y;
-    for (int row = y; row < y + h; ++row)
-        for (int col = x; col < x + w; ++col)
-            fb[row * 512 + col] = color;
-}
-static void outline(int x, int y, int w, int h, unsigned int color) {
-    rect(x, y, w, 2, color);
-    rect(x, y + h - 2, w, 2, color);
-    rect(x, y, 2, h, color);
-    rect(x + w - 2, y, 2, h, color);
-}
-static void text(int x, int y, unsigned int color, const char *s) {
-    for (; *s && x + 7 <= 480; ++s, x += 7)
-        pspDebugScreenPutChar(x, y, color, (unsigned char)*s);
-}
-static void wrapped(int x, int y, unsigned int color, const char *s, int columns, int lines) {
-    for (int line = 0; line < lines && *s; ++line) {
-        char buf[64];
-        int n = 0;
-        while (s[n] && n < columns && s[n] != '\n')
-            ++n;
-        int cut = n;
-        if (s[n] && s[n] != '\n')
-            for (int k = n - 1; k > n / 2; --k)
-                if (s[k] == ' ') {
-                    cut = k;
-                    break;
-                }
-        memcpy(buf, s, (size_t)cut);
-        buf[cut] = 0;
-        text(x, y + line * 12, color, buf);
-        s += cut;
-        while (*s == ' ' || *s == '\n')
-            ++s;
-    }
-}
-static const unsigned short sprites[6][12] = {
-    {0x000, 0x060, 0x0f0, 0x0f0, 0x060, 0x060, 0x0f0, 0x1f8, 0x1f8, 0x3fc, 0x3fc, 0x000},
-    {0x000, 0x110, 0x398, 0x3f8, 0x3f8, 0x1f0, 0x0e0, 0x0e0, 0x1f0, 0x3f8, 0x3f8, 0x000},
-    {0x040, 0x0e0, 0x1f0, 0x1b0, 0x0e0, 0x0e0, 0x0e0, 0x1f0, 0x1f0, 0x3f8, 0x3f8, 0x000},
-    {0x000, 0x2a8, 0x3f8, 0x3f8, 0x1f0, 0x1f0, 0x1f0, 0x1f0, 0x1f0, 0x3f8, 0x3f8, 0x000},
-    {0x000, 0x248, 0x3f8, 0x1f0, 0x1f0, 0x0e0, 0x1f0, 0x1f0, 0x1f0, 0x3f8, 0x3f8, 0x000},
-    {0x040, 0x0e0, 0x040, 0x1f0, 0x3f8, 0x1f0, 0x0e0, 0x0e0, 0x1f0, 0x3f8, 0x3f8, 0x000}};
-static void piece(int x, int y, char c) {
-    const char *kinds = "pnbrqk";
-    const char *kind = strchr(kinds, tolower((unsigned char)c));
-    if (!kind)
-        return;
-    int index = (int)(kind - kinds);
-    unsigned int ink = isupper((unsigned char)c) ? RGB(249, 247, 225) : RGB(29, 39, 47);
-    unsigned int edge = isupper((unsigned char)c) ? RGB(31, 44, 48) : RGB(216, 227, 216);
-    for (int pass = 0; pass < 2; ++pass)
-        for (int row = 0; row < 12; ++row)
-            for (int col = 0; col < 12; ++col)
-                if (sprites[index][row] & (1 << (11 - col)))
-                    rect(x + 2 + col * 2 - (pass ? 0 : 1), y + 2 + row * 2 - (pass ? 0 : 1),
-                         pass ? 2 : 4, pass ? 2 : 4, pass ? ink : edge);
-}
-static int display_square(int row, int col) {
-    return flipped ? row * 8 + 7 - col : (7 - row) * 8 + col;
-}
-static void draw_board(const Position *p) {
-    for (int row = 0; row < 8; ++row)
-        for (int col = 0; col < 8; ++col) {
-            int sq = display_square(row, col), x = 14 + col * 28, y = 24 + row * 28;
-            unsigned int tile = (row + col) % 2 ? RGB(87, 125, 119) : RGB(192, 211, 193);
-            if (p->last[0]) {
-                int a = (p->last[1] - '1') * 8 + p->last[0] - 'a',
-                    b = (p->last[3] - '1') * 8 + p->last[2] - 'a';
-                if (sq == a || sq == b)
-                    tile = (row + col) % 2 ? RGB(135, 153, 88) : RGB(208, 215, 137);
-            }
-            if (sq == selected)
-                tile = RGB(218, 171, 77);
-            rect(x, y, 28, 28, tile);
-            if (p->board[sq] != '.')
-                piece(x, y, p->board[sq]);
-            if (sq == cursor)
-                outline(x, y, 28, 28, GOLD);
-        }
-    for (int i = 0; i < 8; ++i) {
-        char label[2] = {(char)((flipped ? 'h' : 'a') + (flipped ? -i : i)), 0};
-        text(25 + i * 28, 252, MUTED, label);
-        label[0] = (char)((flipped ? '1' : '8') + (flipped ? i : -i));
-        text(3, 34 + i * 28, MUTED, label);
-    }
-}
-static void clock_text(char *out, int ms, unsigned int age, int active) {
-    if (ms < 0) {
-        strcpy(out, "--:--");
-        return;
-    }
-    long left = ms - (active ? (long)age : 0);
-    if (left < 0)
-        left = 0;
-    long seconds = (left + 999) / 1000;
-    snprintf(out, 16, "%02ld:%02ld", seconds / 60, seconds % 60);
-}
-static void draw_status(const AppState *s, const Position *p) {
-    char buf[64];
-    text(14, 8, ACCENT, "lichess / PSP");
-    text(259, 8, MUTED, s->connected ? "DIRECT WI-FI / TLS" : "NATIVE CLIENT " APP_VERSION);
-    text(254, 28, MUTED, "BLACK");
-    text(254, 42, FG, p->black[0] ? p->black : "-");
-    unsigned int age = milliseconds() - s->clock_at;
-    clock_text(buf, p->btime, age, !p->ended && p->turn == 'b');
-    text(254, 58, p->turn == 'b' ? GOLD : FG, buf);
-    rect(254, 79, 210, 1, RGB(55, 73, 77));
-    text(254, 91, MUTED, "WHITE");
-    text(254, 105, FG, p->white[0] ? p->white : "-");
-    clock_text(buf, p->wtime, age, !p->ended && p->turn == 'w');
-    text(254, 121, p->turn == 'w' ? GOLD : FG, buf);
-    if (!p->valid)
-        strcpy(buf, s->connected ? "START / New game" : "Open menu to connect");
-    else if (p->ended)
-        snprintf(buf, sizeof(buf), "%s", p->status);
-    else if (s->pending_move)
-        strcpy(buf, "Waiting for server...");
-    else
-        snprintf(buf, sizeof(buf), "%s / move %d",
-                 p->turn == s->current.color ? "Your turn" : "Opponent turn", p->ply / 2 + 1);
-    text(254, 145, ACCENT, buf);
-    const char *msg = (int)(milliseconds() - local_until) < 0 ? local_message : s->message;
-    wrapped(254, 164, MUTED, msg, 30, 3);
-    text(254, 210, FG, "X select / move   O cancel");
-    text(254, 224, MUTED, "SELECT flip   [] games");
-    text(254, 238, MUTED, "START menu");
-    if (s->request_active) {
-        snprintf(buf, sizeof(buf), "%.16s %us%s", s->request_phase,
-                 (milliseconds() - s->request_started) / 1000,
-                 s->request_cancelable ? " / O stop" : "");
-        text(254, 254, GOLD, buf);
-    } else if (s->busy)
-        text(254, 254, GOLD, "Working...");
-    else if (s->account[0]) {
-        snprintf(buf, sizeof(buf), "@%.28s", s->account);
-        text(254, 254, MUTED, buf);
-    }
-}
-static void panel(const char *title) {
-    rect(62, 24, 356, 224, RGB(24, 36, 43));
-    outline(62, 24, 356, 224, RGB(71, 107, 106));
-    text(80, 38, ACCENT, title);
-}
-static void draw_menu(const AppState *s) {
-    if (view == 1) {
-        panel("PSP LICHESS");
-        char profile[64];
-        snprintf(profile, sizeof(profile), "Wi-Fi profile: %d  (LEFT/RIGHT)", wifi_profile);
-        const char *items[] = {s->connected ? "Current games / refresh" : "Connect to Lichess",
-                               "New game",
-                               "Return to board",
-                               profile,
-                               "Test Wi-Fi / HTTPS",
-                               s->pos.ply < 2 ? "Abort current game" : "Resign current game",
-                               "Exit to XMB"};
-        for (int i = 0; i < 7; ++i) {
-            if (i == menu_index)
-                rect(75, 57 + i * 22, 330, 18, RGB(43, 68, 73));
-            text(82, 62 + i * 22, i == menu_index ? GOLD : FG, items[i]);
-        }
-        text(82, 227, MUTED, "X choose / O close");
-    } else if (view == 2) {
-        panel("YOUR CURRENT GAMES");
-        if (!s->game_count) {
-            wrapped(80, 76, FG,
-                    "No current games. Press START and choose New game to find an opponent or play "
-                    "against Lichess AI.",
-                    44, 5);
-        }
-        for (int i = 0; i < s->game_count; ++i) {
-            char label[64];
-            snprintf(label, sizeof(label), "%c  %-24.24s %s", s->games[i].color == 'w' ? 'W' : 'B',
-                     s->games[i].opponent, s->games[i].id);
-            if (i == menu_index)
-                rect(75, 60 + i * 19, 330, 17, RGB(43, 68, 73));
-            text(82, 65 + i * 19, i == menu_index ? GOLD : FG, label);
-        }
-        text(82, 226, MUTED, "X open / [] refresh / O back");
-    } else if (view == 3) {
-        panel("CONFIRM");
-        char confirm[200];
-        if (confirm_action == CMD_NEW_GAME)
-            snprintf(
-                confirm, sizeof(confirm), "%s %s, %s, %s. %s",
-                new_options.opponent == OPPONENT_AI ? "Play Lichess AI?"
-                                                    : "Find a random opponent?",
-                clock_presets[new_options.clock].label, color_names[new_options.color],
-                new_options.opponent == OPPONENT_HUMAN && new_options.rated ? "rated" : "casual",
-                new_options.opponent == OPPONENT_HUMAN ? "Press O to cancel the search at any time."
-                                                       : "AI strength is set in New game.");
-        else
-            snprintf(confirm, sizeof(confirm), "%s the current game on Lichess?",
-                     confirm_action == CMD_ABORT ? "Abort" : "Resign");
-        wrapped(82, 78, FG, confirm, 43, 7);
-        text(82, 191, GOLD, "X confirm");
-        text(82, 216, MUTED, "O cancel");
-    } else if (view == 4) {
-        panel("NEW GAME");
-        char items[6][64];
-        snprintf(items[0], 64, "Opponent: %s",
-                 new_options.opponent == OPPONENT_AI ? "Lichess AI" : "Random player");
-        snprintf(items[1], 64, "Clock: %s", clock_presets[new_options.clock].label);
-        if (new_options.opponent == OPPONENT_AI)
-            snprintf(items[2], 64, "AI level: %d / 8", new_options.level);
-        else
-            snprintf(items[2], 64, "Rated: %s", new_options.rated ? "yes" : "no (casual)");
-        snprintf(items[3], 64, "Color: %s", color_names[new_options.color]);
-        strcpy(items[4], "Start game");
-        strcpy(items[5], "Back");
-        for (int i = 0; i < 6; ++i) {
-            if (i == menu_index)
-                rect(75, 60 + i * 24, 330, 20, RGB(43, 68, 73));
-            text(82, 65 + i * 24, i == menu_index ? GOLD : FG, items[i]);
-        }
-        text(82, 222, MUTED, "LEFT/RIGHT change / X choose / O back");
-    } else if (view == 5) {
-        panel("FINDING OPPONENT");
-        wrapped(82, 78, FG, s->message, 43, 7);
-        text(82, 193, ACCENT, "The game opens automatically.");
-        text(82, 222, GOLD, "O cancel search");
-    }
-    if (promotion) {
-        panel("PROMOTE PAWN");
-        const char *names[] = {"Queen", "Rook", "Bishop", "Knight"};
-        for (int i = 0; i < 4; ++i)
-            text(90, 84 + i * 28, i == promotion_choice ? GOLD : FG, names[i]);
-        text(82, 222, MUTED, "UP/DOWN choose / X send / O cancel");
-    }
-}
 static void load_config(void) {
     FILE *f = fopen("config.ini", "rb");
     if (!f)
@@ -306,6 +75,8 @@ static void load_config(void) {
     char line[1200];
     while (fgets(line, sizeof(line), f)) {
         char *key = line;
+        if (!strncmp(key, "\xef\xbb\xbf", 3))
+            key += 3;
         while (isspace((unsigned char)*key))
             ++key;
         if (*key == '#' || *key == ';')
@@ -339,171 +110,366 @@ static void load_config(void) {
     memset(line, 0, sizeof(line));
     fclose(f);
 }
-static void send_move(const AppState *s, int to, char promo) {
-    char move[6] = {(char)('a' + selected % 8),
-                    (char)('1' + selected / 8),
-                    (char)('a' + to % 8),
-                    (char)('1' + to / 8),
-                    promo,
-                    0};
-    if (!s->busy && !s->pending_move && submit(CMD_MOVE, 0, move)) {
-        selected = -1;
-        promotion = 0;
+static void load_preferences(void) {
+    FILE *f = fopen("preferences.ini", "rb");
+    if (!f)
+        return;
+    int theme, targets, flip, sound_on;
+    if (fscanf(f, "theme=%d targets=%d auto_flip=%d sound=%d", &theme, &targets, &flip,
+               &sound_on) == 4 &&
+        theme >= 0 && theme < THEME_COUNT) {
+        ui.theme = theme;
+        ui.show_targets = !!targets;
+        ui.auto_flip = !!flip;
+        ui.sound = !!sound_on;
+    }
+    fclose(f);
+}
+static int save_preferences(void) {
+    if (!prefs_changed)
+        return 1;
+    FILE *f = fopen("preferences.ini", "wb");
+    if (!f)
+        return 0;
+    int written = fprintf(f, "theme=%d\ntargets=%d\nauto_flip=%d\nsound=%d\n", ui.theme,
+                          ui.show_targets, ui.auto_flip, ui.sound);
+    prefs_changed = fclose(f) != 0 || written < 0;
+    return !prefs_changed;
+}
+static void deselect(void) {
+    ui.selected = -1;
+    ui.targets = 0;
+}
+static void show(View view, int index) {
+    ui.view = view;
+    ui.index = index;
+    ui.hint_until = 0;
+    if (view != PROMOTE)
+        deselect();
+}
+static void hint(const char *message) {
+    snprintf(ui.hint, sizeof(ui.hint), "%s", message);
+    ui.hint_until = ui.now + 2400;
+}
+static void notice(const char *message, View back, int index) {
+    back_view = back;
+    back_index = index;
+    show(NOTICE, 0);
+    snprintf(ui.hint, sizeof(ui.hint), "%s", message);
+}
+static void go_menu(const AppState *s, Action focus) {
+    show(s->pos.valid && !s->pos.ended ? PAUSE : HOME, 0);
+    MenuItem items[8];
+    int count = menu_items(s, items);
+    for (int i = 0; i < count; ++i)
+        if (items[i].action == focus)
+            ui.index = i;
+}
+static void new_local(void) {
+    local_start(&local_game);
+    ui.local = 1;
+    ui.flipped = 0;
+    ui.cursor = 12;
+    ui.moved_at = 0;
+    show(BOARD, 0);
+}
+static void ask(Action action, const AppState *s) {
+    ui.confirm = action;
+    expected_offer = s->pos.draw_offer;
+    back_view = ui.view;
+    back_index = ui.index;
+    show(CONFIRM, 0);
+}
+static void start_request(int type, int index, const AppState *s) {
+    if (type == CMD_NEW_GAME ? submit_game(&ui.options) : submit(type, index, NULL)) {
+        ui.request = type;
+        wait_revision = s->revision;
+        back_view = ui.view;
+        back_index = ui.index;
+        ui.started = ui.now;
+        show(WAITING, 0);
+    } else
+        notice(s->network_failed ? s->message : "Waiting for the previous request.", ui.view,
+               ui.index);
+}
+static void request_done(const AppState *s) {
+    if (ui.request == CMD_CONNECT || ui.request == CMD_LIST) {
+        if (!s->listed)
+            notice(s->message, ui.request == CMD_CONNECT ? HOME : back_view, back_index);
+        else if (ui.request == CMD_CONNECT && !s->game_count)
+            show(HOME, 0);
+        else
+            show(CURRENT, 0);
+    } else if (ui.request == CMD_DIAGNOSTIC)
+        notice(s->message, back_view, back_index);
+    else if (s->current.id[0] && (s->revision != wait_revision || !s->pos.ended)) {
+        ui.flipped = s->current.color == 'b';
+        ui.cursor = ui.flipped ? 52 : 12;
+        ui.moved_at = 0;
+        show(BOARD, 0);
+    } else
+        notice(s->message, HOME, 0);
+}
+static void update(const AppState *s) {
+    if (ui.local)
+        return;
+    if ((ui.view == WAITING || ui.view == SEARCH) && !s->busy) {
+        if (s->searching)
+            show(SEARCH, 0);
+        else
+            request_done(s);
+    }
+    if (!s->current.id[0] && (ui.view == BOARD || ui.view == PAUSE || ui.view == PROMOTE)) {
+        notice(s->message, HOME, 0);
+        return;
+    }
+    if (s->revision == observed_revision)
+        return;
+    observed_revision = s->revision;
+    int changed = strcmp(s->current.id, observed_game);
+    if (changed) {
+        snprintf(observed_game, sizeof(observed_game), "%s", s->current.id);
+        last_ply = -1;
+    }
+    if (s->pos.valid && (s->pos.ply != last_ply || s->pos.ended)) {
+        int moved = last_ply >= 0 && s->pos.ply == last_ply + 1;
+        if (moved)
+            ui.moved_at = ui.now;
+        if (s->pos.ended || moved)
+            sound(s->pos.ended);
+        deselect();
+        ui.hint_until = 0;
+        if (ui.view == PROMOTE || s->pos.ended)
+            show(BOARD, 0);
+    }
+    last_ply = s->pos.valid ? s->pos.ply : -1;
+    if (ui.view == PAUSE)
+        ui.index = 0;
+    if (ui.view == CONFIRM &&
+        ((ui.confirm == CLAIM && !claim_available(s, ui.now)) ||
+         (ui.confirm == RESPOND && !s->pos.draw_offer) ||
+         (ui.confirm == OFFER && s->pos.draw_offer) || (ui.confirm == ABORT && s->pos.ply >= 2)))
+        show(BOARD, 0);
+}
+static void navigate(unsigned int key, int count) {
+    if (count < 1 || ui.index >= count)
+        ui.index = 0;
+    if (count > 0) {
+        if (key & PSP_CTRL_UP)
+            ui.index = (ui.index + count - 1) % count;
+        else if (key & PSP_CTRL_DOWN)
+            ui.index = (ui.index + 1) % count;
     }
 }
-static void input(unsigned int key, const AppState *s, const Position *p) {
-    if (s->request_active && s->request_cancelable) {
-        if (key & PSP_CTRL_CIRCLE)
-            cancel_network_test();
+static void menu_input(unsigned int key, const AppState *s) {
+    MenuItem items[8];
+    int count = menu_items(s, items);
+    navigate(key, count);
+    if (ui.view == PAUSE && (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START))) {
+        show(BOARD, 0);
         return;
     }
-    if (s->searching) {
-        if (key & PSP_CTRL_CIRCLE)
-            submit(CMD_CANCEL_SEARCH, 0, NULL);
+    if (!(key & PSP_CTRL_CROSS))
+        return;
+    Action action = items[ui.index].action;
+    switch (action) {
+    case CONNECT:
+        if (!access_token[0])
+            show(SETUP, 0);
+        else
+            start_request(CMD_CONNECT, 0, s);
+        break;
+    case NEW_GAME:
+        show(OPTIONS, 0);
+        break;
+    case LIST:
+        start_request(CMD_LIST, 0, s);
+        break;
+    case RESUME:
+        show(BOARD, 0);
+        break;
+    case START_LOCAL:
+        new_local();
+        break;
+    case CONFIGURE:
+        show(PREFERENCES, 0);
+        break;
+    case GUIDE:
+        show(CONTROLS, 0);
+        break;
+    default:
+        ask(action, s);
+        break;
+    }
+}
+static void confirm_input(unsigned int key, const AppState *s) {
+    if (key & PSP_CTRL_CIRCLE) {
+        show(back_view, back_index);
         return;
     }
-    if (key & PSP_CTRL_START) {
-        view = view == 1 ? 0 : 1;
-        menu_index = 0;
-        promotion = 0;
-        selected = -1;
+    if (!(key & PSP_CTRL_CROSS) &&
+        !((ui.confirm == RESPOND || ui.confirm == CLAIM) && (key & PSP_CTRL_SQUARE)))
+        return;
+    switch (ui.confirm) {
+    case NEW_GAME:
+        start_request(CMD_NEW_GAME, 0, s);
+        break;
+    case RESTART:
+        new_local();
+        break;
+    case END_LOCAL:
+        ui.local = 0;
+        show(HOME, 0);
+        break;
+    case QUIT:
+        running = 0;
+        break;
+    default: {
+        int command = CMD_DRAW;
+        if (ui.confirm == ABORT)
+            command = CMD_ABORT;
+        else if (ui.confirm == RESIGN)
+            command = CMD_RESIGN;
+        else if (ui.confirm == RESPOND && (key & PSP_CTRL_SQUARE))
+            command = CMD_DECLINE;
+        else if (ui.confirm == CLAIM)
+            command = key & PSP_CTRL_SQUARE ? CMD_CLAIM_DRAW : CMD_CLAIM_WIN;
+        show(BOARD, 0);
+        if (!submit(command, expected_offer, NULL))
+            hint("Waiting for Lichess");
+        break;
+    }
+    }
+}
+static void options_input(unsigned int key, const AppState *s) {
+    navigate(key, BEGIN + 1);
+    if (key & PSP_CTRL_CIRCLE) {
+        go_menu(s, NEW_GAME);
         return;
     }
-    if (promotion) {
-        if (key & PSP_CTRL_UP)
-            promotion_choice = (promotion_choice + 3) % 4;
-        if (key & PSP_CTRL_DOWN)
-            promotion_choice = (promotion_choice + 1) % 4;
-        if (key & PSP_CTRL_CIRCLE) {
-            promotion = 0;
-            selected = -1;
-        }
+    int step = key & PSP_CTRL_LEFT ? -1 : key & (PSP_CTRL_RIGHT | PSP_CTRL_CROSS) ? 1 : 0;
+    if (!step)
+        return;
+    GameOptions *o = &ui.options;
+    switch (ui.index) {
+    case OPPONENT:
+        o->opponent ^= 1;
+        break;
+    case CLOCK_TYPE:
+        o->clock = (o->clock + step + CLOCK_PRESET_COUNT) % CLOCK_PRESET_COUNT;
+        break;
+    case STRENGTH:
+        if (o->opponent == OPPONENT_AI)
+            o->level = (o->level - 1 + step + 8) % 8 + 1;
+        else
+            o->rated ^= 1;
+        break;
+    case SIDE:
+        o->color = (o->color + step + 3) % 3;
+        break;
+    case BEGIN:
         if (key & PSP_CTRL_CROSS)
-            send_move(s, promotion_to, "qrbn"[promotion_choice]);
+            ask(NEW_GAME, s);
+        break;
+    }
+}
+static void preferences_input(unsigned int key, const AppState *s) {
+    int playing = s->pos.valid && !s->pos.ended;
+    navigate(key, playing ? PROFILE : TEST + 1);
+    if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
+        go_menu(s, CONFIGURE);
+        if (!save_preferences())
+            notice("Settings applied, but could not save preferences.ini.", ui.view, ui.index);
         return;
     }
+    int step = key & PSP_CTRL_LEFT ? -1 : key & (PSP_CTRL_RIGHT | PSP_CTRL_CROSS) ? 1 : 0;
+    if (!step)
+        return;
+    if (ui.index < PROFILE)
+        prefs_changed = 1;
+    switch (ui.index) {
+    case THEME:
+        ui.theme = (ui.theme + step + THEME_COUNT) % THEME_COUNT;
+        break;
+    case TARGETS:
+        ui.show_targets ^= 1;
+        break;
+    case AUTO_FLIP:
+        ui.auto_flip ^= 1;
+        break;
+    case SOUND:
+        ui.sound ^= 1;
+        sound(0);
+        break;
+    case PROFILE:
+        if (!s->busy && wifi_profile + step > 0 && wifi_profile + step <= 100)
+            wifi_profile += step;
+        break;
+    case TEST:
+        if (key & PSP_CTRL_CROSS)
+            start_request(CMD_DIAGNOSTIC, 0, s);
+        break;
+    }
+}
+static void play_move(char promotion) {
+    char move[6] = {(char)('a' + ui.selected % 8),
+                    (char)('1' + ui.selected / 8),
+                    (char)('a' + ui.cursor % 8),
+                    (char)('1' + ui.cursor / 8),
+                    promotion,
+                    0};
+    show(BOARD, 0);
+    if (ui.local) {
+        if (!local_play(&local_game, move)) {
+            hint("Illegal move");
+            return;
+        }
+        const Position *p = &local_game.pos;
+        sound(p->ended);
+        ui.moved_at = ui.now;
+        if (ui.auto_flip && !p->ended) {
+            ui.flipped = p->turn == 'b';
+            ui.cursor = ui.flipped ? 52 : 12;
+            ui.moved_at = 0;
+        }
+    } else if (!submit(CMD_MOVE, 0, move))
+        hint("Waiting for Lichess");
+}
+static void board_input(unsigned int key, const AppState *s) {
+    const Position *p = &s->pos;
     if (key & PSP_CTRL_SELECT) {
-        flipped = !flipped;
+        ui.flipped = !ui.flipped;
         return;
     }
-    if (key & PSP_CTRL_SQUARE) {
-        if (s->connected && submit(CMD_LIST, 0, NULL)) {
-            wait_list = 1;
-            selected = -1;
-        } else if (!s->connected)
-            hint("Connect from START menu first");
-        return;
-    }
-    if (view) {
-        int count = view == 2 ? s->game_count : (view == 4 ? 6 : 7);
-        if (key & PSP_CTRL_CIRCLE) {
-            view = view == 1 ? 0 : 1;
-            menu_index = 0;
-            return;
-        }
-        if (view == 3) {
-            if (key & PSP_CTRL_CROSS) {
-                int ok = confirm_action == CMD_NEW_GAME ? submit_game(&new_options)
-                                                        : submit(confirm_action, 0, NULL);
-                if (ok) {
-                    view = 0;
-                    selected = -1;
-                }
-            }
-            return;
-        }
-        if (count > 0) {
-            if (key & PSP_CTRL_UP)
-                menu_index = (menu_index + count - 1) % count;
-            if (key & PSP_CTRL_DOWN)
-                menu_index = (menu_index + 1) % count;
-        }
-        if (view == 4) {
-            int change =
-                (key & PSP_CTRL_LEFT) ? -1 : ((key & (PSP_CTRL_RIGHT | PSP_CTRL_CROSS)) ? 1 : 0);
-            if (change) {
-                if (menu_index == 0)
-                    new_options.opponent ^= 1;
-                if (menu_index == 1)
-                    new_options.clock =
-                        (new_options.clock + change + CLOCK_PRESET_COUNT) % CLOCK_PRESET_COUNT;
-                if (menu_index == 2) {
-                    if (new_options.opponent == OPPONENT_AI)
-                        new_options.level = (new_options.level - 1 + change + 8) % 8 + 1;
-                    else
-                        new_options.rated ^= 1;
-                }
-                if (menu_index == 3)
-                    new_options.color = (new_options.color + change + 3) % 3;
-                if ((key & PSP_CTRL_CROSS) && menu_index == 4) {
-                    confirm_action = CMD_NEW_GAME;
-                    view = 3;
-                }
-                if ((key & PSP_CTRL_CROSS) && menu_index == 5) {
-                    view = 1;
-                    menu_index = 1;
-                }
-            }
-            return;
-        }
-        if (view == 1 && menu_index == 3 && !s->busy) {
-            if (key & PSP_CTRL_LEFT) {
-                if (wifi_profile > 1)
-                    --wifi_profile;
-            }
-            if (key & PSP_CTRL_RIGHT) {
-                if (wifi_profile < 100)
-                    ++wifi_profile;
-            }
-        }
-        if (key & PSP_CTRL_CROSS) {
-            if (view == 2) {
-                if (count && submit(CMD_OPEN, menu_index, NULL)) {
-                    view = 0;
-                    flipped = s->games[menu_index].color == 'b';
-                    cursor = flipped ? 52 : 12;
-                    selected = -1;
-                }
-            } else
-                switch (menu_index) {
-                case 0:
-                    if (submit(s->connected ? CMD_LIST : CMD_CONNECT, 0, NULL))
-                        wait_list = 1;
-                    break;
-                case 1:
-                    if (!s->connected)
-                        hint("Connect to Lichess first");
-                    else if (s->pos.valid && !s->pos.ended)
-                        hint("Finish the current game first");
-                    else {
-                        view = 4;
-                        menu_index = 0;
-                    }
-                    break;
-                case 2:
-                    view = 0;
-                    break;
-                case 4:
-                    if (submit(CMD_DIAGNOSTIC, 0, NULL))
-                        view = 0;
-                    break;
-                case 5:
-                    if (s->pos.valid && !s->pos.ended) {
-                        confirm_action = s->pos.ply < 2 ? CMD_ABORT : CMD_RESIGN;
-                        view = 3;
-                    } else
-                        hint("No active game");
-                    break;
-                case 6:
-                    running = 0;
-                    break;
-                default:
-                    break;
-                }
+    if (p->ended) {
+        if ((key & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) && p->ply && p->ply <= REVIEW_PLIES) {
+            ui.moved_at = 0;
+            show(REVIEW, key & PSP_CTRL_LTRIGGER ? p->ply - 1 : 0);
+        } else if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
+            ui.local = 0;
+            show(HOME, 0);
+        } else if (key & PSP_CTRL_CROSS) {
+            if (ui.local)
+                new_local();
+            else
+                show(OPTIONS, 0);
         }
         return;
     }
-    int row = cursor / 8, col = cursor % 8, step = flipped ? -1 : 1;
+    if (!p->valid)
+        return;
+    if (key & PSP_CTRL_START) {
+        show(PAUSE, 0);
+        return;
+    }
+    if (key & PSP_CTRL_TRIANGLE) {
+        if (p->draw_offer && p->draw_offer != s->current.color)
+            ask(RESPOND, s);
+        else if (claim_available(s, ui.now))
+            ask(CLAIM, s);
+        return;
+    }
+    int row = ui.cursor / 8, col = ui.cursor % 8, step = ui.flipped ? -1 : 1;
     if (key & PSP_CTRL_LEFT)
         col -= step;
     if (key & PSP_CTRL_RIGHT)
@@ -513,39 +479,128 @@ static void input(unsigned int key, const AppState *s, const Position *p) {
     if (key & PSP_CTRL_DOWN)
         row -= step;
     if (row >= 0 && row < 8 && col >= 0 && col < 8)
-        cursor = row * 8 + col;
-    if (key & PSP_CTRL_CIRCLE)
-        selected = -1;
-    if (key & PSP_CTRL_CROSS) {
-        if (!p->valid || p->ended) {
-            hint("Open an active game from the menu");
-            return;
+        ui.cursor = row * 8 + col;
+    ui.hint_until = 0;
+    if (key & PSP_CTRL_CIRCLE) {
+        deselect();
+        return;
+    }
+    if (!(key & PSP_CTRL_CROSS))
+        return;
+    if (!ui.local && (s->busy || s->pending || !s->live)) {
+        hint("Waiting for Lichess");
+        return;
+    }
+    if (!ui.local && p->turn != s->current.color) {
+        hint("Wait for your turn");
+        return;
+    }
+    char piece = p->board[ui.cursor];
+    if (ui.cursor == ui.selected) {
+        deselect();
+    } else if (piece != '.' && (isupper((unsigned char)piece) ? 'w' : 'b') == p->turn) {
+        ui.targets = position_targets(p, ui.cursor);
+        ui.selected = ui.targets ? ui.cursor : -1;
+        if (!ui.targets)
+            hint("This piece cannot move");
+    } else if (ui.selected < 0)
+        hint("Select one of your pieces");
+    else if (!(ui.targets & (UINT64_C(1) << ui.cursor)))
+        hint("Illegal move. Choose another square.");
+    else if (tolower((unsigned char)p->board[ui.selected]) == 'p' &&
+             (ui.cursor / 8 == 0 || ui.cursor / 8 == 7))
+        show(PROMOTE, 0);
+    else
+        play_move(0);
+}
+static void input(unsigned int key, const AppState *s) {
+    if (!key)
+        return;
+    if (ui.view == WAITING) {
+        if (s->request_cancelable && (key & PSP_CTRL_CIRCLE))
+            cancel_request();
+        return;
+    }
+    if (ui.view == SEARCH) {
+        if (key & PSP_CTRL_CIRCLE)
+            start_request(CMD_CANCEL_SEARCH, 0, s);
+        return;
+    }
+    if ((key & PSP_CTRL_SQUARE) && !ui.local && s->connected &&
+        (ui.view == BOARD || ui.view == HOME || ui.view == CURRENT || ui.view == PAUSE)) {
+        start_request(CMD_LIST, 0, s);
+        return;
+    }
+    switch (ui.view) {
+    case HOME:
+    case PAUSE:
+        menu_input(key, s);
+        break;
+    case BOARD:
+        board_input(key, s);
+        break;
+    case REVIEW:
+        if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START))
+            show(BOARD, 0);
+        else if (key & PSP_CTRL_SELECT)
+            ui.flipped = !ui.flipped;
+        else if (key & PSP_CTRL_UP)
+            ui.index = 0;
+        else if (key & PSP_CTRL_DOWN)
+            ui.index = s->pos.ply;
+        else if ((key & (PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER)) && ui.index > 0)
+            --ui.index;
+        else if ((key & (PSP_CTRL_RIGHT | PSP_CTRL_RTRIGGER)) && ui.index < s->pos.ply)
+            ++ui.index;
+        break;
+    case PREFERENCES:
+        preferences_input(key, s);
+        break;
+    case OPTIONS:
+        options_input(key, s);
+        break;
+    case CONFIRM:
+        confirm_input(key, s);
+        break;
+    case PROMOTE:
+        navigate(key, 4);
+        if (key & PSP_CTRL_CIRCLE)
+            show(BOARD, 0);
+        else if (key & PSP_CTRL_CROSS)
+            play_move("qrbn"[ui.index]);
+        break;
+    case CONTROLS:
+        if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS | PSP_CTRL_START))
+            go_menu(s, GUIDE);
+        break;
+    case SETUP:
+        if (key & PSP_CTRL_CIRCLE)
+            show(HOME, 0);
+        else if (key & PSP_CTRL_TRIANGLE)
+            start_request(CMD_DIAGNOSTIC, 0, s);
+        break;
+    case CURRENT:
+        navigate(key, s->game_count);
+        if (key & PSP_CTRL_CIRCLE)
+            go_menu(s, LIST);
+        else if (key & PSP_CTRL_CROSS) {
+            if (s->game_count)
+                start_request(CMD_OPEN, ui.index, s);
+            else if (s->pos.valid && !s->pos.ended)
+                show(BOARD, 0);
+            else
+                show(OPTIONS, 0);
         }
-        if (s->busy || s->pending_move) {
-            hint("Waiting for the server");
-            return;
-        }
-        if (p->turn != s->current.color) {
-            hint("Wait for your turn");
-            return;
-        }
-        char piece_at = p->board[cursor];
-        int own =
-            piece_at != '.' && (isupper((unsigned char)piece_at) ? 'w' : 'b') == s->current.color;
-        if (selected < 0 || own) {
-            if (own)
-                selected = cursor;
-            return;
-        }
-        if (tolower((unsigned char)p->board[selected]) == 'p' &&
-            (cursor / 8 == 0 || cursor / 8 == 7)) {
-            promotion = 1;
-            promotion_to = cursor;
-            promotion_choice = 0;
-        } else
-            send_move(s, cursor, 0);
+        break;
+    case NOTICE:
+        if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS))
+            show(back_view, back_index);
+        break;
+    default:
+        break;
     }
 }
+
 int main(int argc, char **argv) {
     if (argc > 0 && argv[0]) {
         char path[512];
@@ -560,84 +615,60 @@ int main(int argc, char **argv) {
     if (cb >= 0)
         sceKernelStartThread(cb, 0, NULL);
     scePowerSetClockFrequency(333, 333, 166);
-    pspDebugScreenInit();
-    pspDebugScreenEnableBackColor(0);
+    if (!draw_init()) {
+        pspDebugScreenPrintf("Cannot load Lichess PSP artwork. Reinstall EBOOT.PBP.");
+        sceKernelSleepThreadCB();
+        return 1;
+    }
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
     load_config();
+    load_preferences();
+    audio_init();
     network_start();
-    state_lock();
-    snprintf(app.message, sizeof(app.message), "%s",
-             access_token[0] ? "START: connect to Lichess"
-                             : "Add your board:play token to config.ini");
-    state_unlock();
-    Position placeholder;
-    memset(&placeholder, 0, sizeof(placeholder));
-    position_fen(&placeholder, "startpos");
-    placeholder.valid = 0;
-    placeholder.wtime = placeholder.btime = -1;
-    unsigned int previous = 0, repeat_at = 0;
+    unsigned int previous = 0, repeat_at = 0, drawn_at = 0;
+    View last_view = HOME;
+    AppState last = {0};
     while (running) {
         AppState snapshot;
         state_lock();
         snapshot = app;
         state_unlock();
-        /* A failed connection must show its error, not an empty games dialog. */
-        if (wait_list && !snapshot.busy) {
-            wait_list = 0;
-            view = snapshot.connected ? 2 : 0;
-            menu_index = 0;
-        }
-        if (snapshot.revision != observed_revision) {
-            observed_revision = snapshot.revision;
-            if (snapshot.pos.ply != last_live_ply) {
-                selected = -1;
-                promotion = 0;
-                last_live_ply = snapshot.pos.ply;
-            }
-        }
-        if (snapshot.searching)
-            view = 5;
-        else if (view == 5)
-            view = 0;
-        if (strcmp(observed_game, snapshot.current.id)) {
-            snprintf(observed_game, sizeof(observed_game), "%s", snapshot.current.id);
-            flipped = snapshot.current.color == 'b';
-            cursor = flipped ? 52 : 12;
-            selected = -1;
-            promotion = 0;
-            view = 0;
-        }
-        const Position *p = snapshot.pos.valid ? &snapshot.pos : &placeholder;
+        ui.now = milliseconds();
+        if (ui.local)
+            snapshot.pos = local_game.pos;
+        update(&snapshot);
         SceCtrlData pad;
         sceCtrlPeekBufferPositive(&pad, 1);
         unsigned int pressed = pad.Buttons & ~previous,
                      arrows = pad.Buttons &
                               (PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT);
-        if (arrows && !(pressed & arrows) && (int)(milliseconds() - repeat_at) >= 0) {
+        if (arrows && !(pressed & arrows) && (int)(ui.now - repeat_at) >= 0)
             pressed |= arrows;
-            repeat_at = milliseconds() + 130;
-        }
         if (pressed & arrows)
-            repeat_at = milliseconds() + ((pad.Buttons & ~previous) & arrows ? 350 : 130);
+            repeat_at = ui.now + ((pad.Buttons & ~previous) & arrows ? 350 : 130);
         previous = pad.Buttons;
-        input(pressed, &snapshot, p);
-        void *present = (void *)(0x44000000u + (unsigned int)frame * 512 * 272 * 4);
-        pspDebugScreenSetBase(fb);
-        pspDebugScreenSetOffset(0);
-        rect(0, 0, 480, 272, BG);
-        draw_board(p);
-        draw_status(&snapshot, p);
-        draw_menu(&snapshot);
-        memcpy(present, canvas, sizeof(canvas));
-        __asm__ volatile("sync" ::: "memory");
-        /* Queue before vblank, then wait until the old front buffer is free. */
-        sceDisplaySetFrameBuf(present, 512, PSP_DISPLAY_PIXEL_FORMAT_8888,
-                              PSP_DISPLAY_SETBUF_NEXTFRAME);
+        input(pressed, &snapshot);
+        if (ui.local)
+            snapshot.pos = local_game.pos;
+        int animated = ui.view == WAITING || ui.view == SEARCH || ui.now - ui.moved_at < 160;
+        int timed = (ui.view == BOARD && !ui.local && !snapshot.pos.ended) || ui.hint_until ||
+                    (ui.view == NOTICE && snapshot.cooldown_until);
+        if (!drawn_at || pressed || animated || last_view != ui.view ||
+            memcmp(&snapshot, &last, sizeof(snapshot)) || (timed && ui.now - drawn_at >= 100)) {
+            if (ui.hint_until && (int)(ui.now - ui.hint_until) >= 0)
+                ui.hint_until = 0;
+            render(&snapshot);
+            present();
+            last = snapshot;
+            last_view = ui.view;
+            drawn_at = ui.now;
+        }
         sceDisplayWaitVblankStart();
-        frame ^= 1;
         scePowerTick(PSP_POWER_TICK_ALL);
     }
+    if (channel >= 0)
+        sceAudioChRelease(channel);
     sceKernelExitGame();
     return 0;
 }

@@ -32,7 +32,7 @@ static int common_loaded, inet_loaded;
 static CURL *stream;
 static CURL *request_session;
 static CURL *active_request;
-static volatile int test_cancelled;
+static volatile int cancelled;
 static int deadline_reached;
 static unsigned int request_started_at;
 static CURLM *multi;
@@ -64,18 +64,26 @@ static void message(const char *s) {
     snprintf(app.message, sizeof(app.message), "%s", s);
     state_unlock();
 }
+static void network_failed(const char *s) {
+    state_lock();
+    app.network_failed = 1;
+    app.busy = 0;
+    app.request_cancelable = 0;
+    snprintf(app.message, sizeof(app.message), "%s", s);
+    state_unlock();
+}
 static void request_phase(const char *phase) {
-    if (test_cancelled)
+    if (cancelled)
         return;
     state_lock();
     if (app.request_active)
         snprintf(app.request_phase, sizeof(app.request_phase), "%s", phase);
     state_unlock();
 }
-void cancel_network_test(void) {
+void cancel_request(void) {
     state_lock();
-    if (app.request_active && app.request_cancelable) {
-        test_cancelled = 1;
+    if (app.request_cancelable) {
+        cancelled = 1;
         snprintf(app.request_phase, sizeof(app.request_phase), "Stopping");
     }
     state_unlock();
@@ -164,16 +172,18 @@ static int select_wifi_profile(void) {
 int submit(int type, int index, const char *move) {
     int ok = 0;
     state_lock();
-    if (!app.busy && queued.type == CMD_NONE && (!app.searching || type == CMD_CANCEL_SEARCH)) {
+    if (!app.network_failed && !app.busy && !app.pending && queued.type == CMD_NONE &&
+        app.searching == (type == CMD_CANCEL_SEARCH)) {
         queued.type = type;
         queued.index = index;
         queued.move[0] = 0;
         if (move)
             snprintf(queued.move, sizeof(queued.move), "%s", move);
         app.busy = 1;
+        app.request_cancelable = type == CMD_CONNECT || type == CMD_LIST || type == CMD_DIAGNOSTIC;
         ok = 1;
-        if (type == CMD_MOVE)
-            app.pending_move = 1;
+        if (type == CMD_LIST || type == CMD_CONNECT)
+            app.listed = 0;
     }
     state_unlock();
     return ok;
@@ -184,7 +194,8 @@ int submit_game(const GameOptions *options) {
         return 0;
     int ok = 0;
     state_lock();
-    if (!app.busy && !app.searching && queued.type == CMD_NONE) {
+    if (!app.network_failed && !app.busy && !app.pending && !app.searching &&
+        queued.type == CMD_NONE) {
         memset(&queued, 0, sizeof(queued));
         queued.type = CMD_NEW_GAME;
         queued.options = *options;
@@ -217,7 +228,7 @@ static int progress(void *opaque, curl_off_t a, curl_off_t b, curl_off_t c, curl
     (void)c;
     (void)d;
     if (opaque == active_request && active_request) {
-        if (test_cancelled)
+        if (cancelled)
             return 1;
         if (now() - request_started_at >= 61000) {
             deadline_reached = 1;
@@ -373,7 +384,10 @@ static void trace_transfer(CURL *curl, const char *operation, CURLcode result,
 }
 static void rate_limited(void) {
     cooldown = now() + 61000;
-    message("Rate limit. Wait 61 seconds.");
+    state_lock();
+    app.cooldown_until = cooldown;
+    state_unlock();
+    message("Lichess is limiting requests. Please wait.");
 }
 static void curl_error(CURLcode code) {
     char text[96];
@@ -401,8 +415,17 @@ static size_t request_header(char *data, size_t size, size_t count, void *opaque
         request_phase("Receiving");
     return size * count;
 }
+static void post_form(CURL *curl, const char *form) {
+    /* PSPDEV's curl can replay a POST on a reused connection if the server
+     * applies the action then closes without a response. Keep TLS session
+     * caching, but never start a non-idempotent request on a reused socket. */
+    curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, form);
+}
 static int request(const char *path, const char *post, Response *response) {
     memset(response, 0, sizeof(*response));
+    if (cancelled)
+        return 0;
     if (!due(cooldown)) {
         message("Rate limit. Please wait.");
         return 0;
@@ -417,6 +440,7 @@ static int request(const char *path, const char *post, Response *response) {
     /* Reset options, but retain the verified connection, DNS and TLS session cache. */
     curl_easy_reset(curl);
     configure_handle(curl, path);
+    curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
     char detail[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, detail);
@@ -427,6 +451,7 @@ static int request(const char *path, const char *post, Response *response) {
     FILE *log = NULL;
     int network_test = !strcmp(path, "/api/version");
     if (network_test) {
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, NULL);
         message("Testing HTTPS to lichess.org...");
         log = diagnostics ? fopen("network.log", "wb") : NULL;
         if (log) {
@@ -436,15 +461,13 @@ static int request(const char *path, const char *post, Response *response) {
         }
     }
     if (post)
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post);
+        post_form(curl, post);
     unsigned int started = now();
     request_started_at = started;
-    test_cancelled = 0;
     deadline_reached = 0;
     active_request = curl;
     state_lock();
     app.request_active = 1;
-    app.request_cancelable = network_test;
     app.request_started = started;
     snprintf(app.request_phase, sizeof(app.request_phase), "DNS / connect");
     state_unlock();
@@ -459,7 +482,6 @@ static int request(const char *path, const char *post, Response *response) {
     active_request = NULL;
     state_lock();
     app.request_active = 0;
-    app.request_cancelable = 0;
     state_unlock();
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
@@ -483,10 +505,8 @@ static int request(const char *path, const char *post, Response *response) {
         return 0;
     }
     if (result != CURLE_OK) {
-        if (test_cancelled && network_test) {
-            message("Network test cancelled.");
+        if (cancelled)
             return 0;
-        }
         if (deadline_reached) {
             message("HTTPS deadline reached. See request-timing.log");
             return 0;
@@ -506,21 +526,27 @@ static int request(const char *path, const char *post, Response *response) {
     if (status < 200 || status >= 300) {
         char error[80] = "", text[96];
         json_error(response->text, error, sizeof(error));
-        snprintf(text, sizeof(text), "HTTP %ld: %.70s", status,
-                 error[0] ? error : "request rejected");
+        if (status == 401)
+            strcpy(text, "HTTP 401: Check your token in config.ini and restart the app.");
+        else if (status == 403)
+            strcpy(text, "HTTP 403: Check board:play access and game compatibility.");
+        else
+            snprintf(text, sizeof(text), "HTTP %ld: %.70s", status,
+                     error[0] ? error : "request rejected");
         message(text);
         return -(int)status;
     }
     return 1;
 }
 static int connect_wifi(void) {
+    static int connected_profile;
     message("Connecting to saved Wi-Fi profile...");
-    if (!initialize_network())
+    if (cancelled || !initialize_network())
         return 0;
     int state = 0;
     if (!net_check("sceNetApctlGetState", sceNetApctlGetState(&state)))
         return 0;
-    if (state == 4)
+    if (state == 4 && (!connected_profile || connected_profile == wifi_profile))
         return 1;
     if (!select_wifi_profile())
         return 0;
@@ -531,19 +557,21 @@ static int connect_wifi(void) {
     if (state != 0) {
         sceNetApctlDisconnect();
         unsigned int disconnect_at = now();
-        while (running && state != 0 && now() - disconnect_at < 3000) {
+        while (running && !cancelled && state != 0 && now() - disconnect_at < 3000) {
             sceKernelDelayThread(50000);
             sceNetApctlGetState(&state);
         }
     }
-    if (!net_check("sceNetApctlConnect", sceNetApctlConnect(wifi_profile)))
+    if (cancelled || !net_check("sceNetApctlConnect", sceNetApctlConnect(wifi_profile)))
         return 0;
     unsigned int started = now();
-    while (running && now() - started < 30000) {
+    while (running && !cancelled && now() - started < 30000) {
         if (sceNetApctlGetState(&state) < 0)
             break;
-        if (state == 4)
+        if (state == 4) {
+            connected_profile = wifi_profile;
             return 1;
+        }
         sceKernelDelayThread(100000);
     }
     sceNetApctlDisconnect();
@@ -573,20 +601,27 @@ static size_t stream_receive(char *ptr, size_t size, size_t nmemb, void *opaque)
                 stream_line[stream_used] = 0;
                 state_lock();
                 int result = position_event(&app.pos, stream_line, stream_used);
-                if (result == 1) {
+                if (result == PRESENCE_UPDATED) {
+                    app.presence_at = now();
+                    ++app.revision;
+                } else if (result == GAME_UPDATED) {
                     ++app.revision;
                     app.clock_at = now();
+                    app.live = 1;
                     char event_type[16];
                     json_string(stream_line, "type", event_type, sizeof(event_type));
-                    if (!app.pending_move || app.pos.ply > move_ply || app.pos.ended ||
-                        !strcmp(event_type, "gameFull")) {
-                        app.pending_move = 0;
-                        snprintf(app.message, sizeof(app.message), "%s",
-                                 app.pos.ended ? app.pos.status : "Connected to Lichess");
+                    if (!app.pending || app.pos.ended || !strcmp(event_type, "gameFull") ||
+                        (app.pending == CMD_MOVE && app.pos.ply > move_ply) ||
+                        (app.pending == CMD_DRAW && app.pos.draw_offer == app.current.color) ||
+                        (app.pending == CMD_DECLINE && !app.pos.draw_offer)) {
+                        app.pending = 0;
+                        app.message[0] = 0;
                     }
                     retry_delay = 2;
                 } else if (result < 0) {
                     app.pos.valid = 0;
+                    app.live = 0;
+                    app.pending = 0;
                     want_stream = 0;
                     snprintf(app.message, sizeof(app.message), "%s",
                              result == -2 ? "Only standard chess is supported"
@@ -599,6 +634,10 @@ static size_t stream_receive(char *ptr, size_t size, size_t nmemb, void *opaque)
             if (stream_used + 1 >= sizeof(stream_line)) {
                 message("Game data too large");
                 want_stream = 0;
+                state_lock();
+                app.pending = 0;
+                app.pos.valid = 0;
+                state_unlock();
                 return 0;
             }
             stream_line[stream_used++] = ptr[i];
@@ -611,6 +650,9 @@ static void close_stream(void) {
         curl_multi_remove_handle(multi, stream);
         curl_easy_cleanup(stream);
         stream = NULL;
+        state_lock();
+        app.live = 0;
+        state_unlock();
     }
     stream_used = 0;
 }
@@ -629,7 +671,12 @@ static void open_stream(void) {
     curl_easy_setopt(stream, CURLOPT_HEADERFUNCTION, stream_header);
     game_activity = now();
     game_started = game_activity;
-    curl_multi_add_handle(multi, stream);
+    if (curl_multi_add_handle(multi, stream) != CURLM_OK) {
+        close_stream();
+        message("Cannot start game stream");
+        want_stream = 0;
+        return;
+    }
     message("Synchronizing game...");
 }
 static void choose_game(const Game *g) {
@@ -638,7 +685,8 @@ static void choose_game(const Game *g) {
     state_lock();
     app.current = *g;
     memset(&app.pos, 0, sizeof(app.pos));
-    app.pending_move = 0;
+    app.pending = 0;
+    strcpy(app.message, "Opening game...");
     ++app.revision;
     state_unlock();
     want_stream = 1;
@@ -646,6 +694,9 @@ static void choose_game(const Game *g) {
     retry_delay = 2;
 }
 static int list_games(Response *r) {
+    if (!connect_wifi())
+        return -1;
+    message("Checking current games...");
     if (request("/api/account/playing?nb=8", NULL, r) != 1)
         return -1;
     Game games[8];
@@ -657,8 +708,8 @@ static int list_games(Response *r) {
     state_lock();
     memcpy(app.games, games, (size_t)count * sizeof(Game));
     app.game_count = count;
-    snprintf(app.message, sizeof(app.message), "%s",
-             count ? "Choose a game in the menu" : "No games. START / New game to play.");
+    app.listed = 1;
+    app.message[0] = 0;
     state_unlock();
     return count;
 }
@@ -689,9 +740,6 @@ static void stop_search(void) {
     remove_handle(&events);
     seeking = 0;
     seek_finished = 0;
-    state_lock();
-    app.searching = 0;
-    state_unlock();
 }
 
 static size_t lobby_header(char *ptr, size_t size, size_t count, void *opaque) {
@@ -837,9 +885,6 @@ static void start_new_game(const GameOptions *options, Response *response) {
         message("Cannot start event stream");
         return;
     }
-    state_lock();
-    app.searching = 1;
-    state_unlock();
     message("Connecting to the lobby...");
 }
 
@@ -861,13 +906,13 @@ static void maintain_search(Response *response) {
             message("Cannot allocate seek");
             return;
         }
-        curl_easy_setopt(seek, CURLOPT_POSTFIELDS, seek_form);
+        post_form(seek, seek_form);
         if (curl_multi_add_handle(multi, seek) != CURLM_OK) {
             stop_search();
             message("Cannot start seek");
             return;
         }
-        message("Searching for an opponent... O cancels.");
+        message("Searching for an opponent...");
     }
     if (seek_finished && due(match_deadline)) {
         stop_search();
@@ -905,17 +950,81 @@ static void log_session(void) {
     net_log("worker started", 0);
 }
 
+static void board_action(const Command *command, Response *response) {
+    state_lock();
+    int active = app.live && app.pos.valid && !app.pos.ended;
+    int draw_offer = app.pos.draw_offer;
+    int can_claim = claim_available(&app, now());
+    move_ply = app.pos.ply;
+    state_unlock();
+    if (!active || !game_id[0]) {
+        message("Wait for the game to reconnect.");
+        return;
+    }
+    if ((command->type == CMD_CLAIM_WIN || command->type == CMD_CLAIM_DRAW) && !can_claim) {
+        message("The claim is no longer available.");
+        return;
+    }
+    if ((command->type == CMD_DRAW || command->type == CMD_DECLINE) &&
+        draw_offer != command->index) {
+        message("The draw offer changed. Please check the board.");
+        return;
+    }
+    char path[128];
+    if (command->type == CMD_MOVE)
+        snprintf(path, sizeof(path), "/api/board/game/%s/move/%s", game_id, command->move);
+    else {
+        const char *action;
+        switch (command->type) {
+        case CMD_RESIGN:
+            action = "resign";
+            break;
+        case CMD_ABORT:
+            action = "abort";
+            break;
+        case CMD_DRAW:
+            action = "draw/yes";
+            break;
+        case CMD_DECLINE:
+            action = "draw/no";
+            break;
+        case CMD_CLAIM_WIN:
+            action = "claim-victory";
+            break;
+        case CMD_CLAIM_DRAW:
+            action = "claim-draw";
+            break;
+        default:
+            return;
+        }
+        snprintf(path, sizeof(path), "/api/board/game/%s/%s", game_id, action);
+    }
+    int result = request(path, "", response);
+    if (result < 0 || !due(cooldown))
+        return;
+    /* A lost response is ambiguous. Reconcile from a fresh gameFull, never
+     * repeat a move, resignation or draw agreement. */
+    pending_at = now();
+    state_lock();
+    app.pending = command->type;
+    state_unlock();
+    if (result == 0) {
+        close_stream();
+        retry_at = 0;
+    }
+}
+
 static int network_thread(SceSize args, void *argp) {
     (void)args;
     (void)argp;
     log_session();
     Response *response = malloc(sizeof(*response));
     if (!response) {
-        message("Out of memory");
+        network_failed("Not enough memory to start networking.");
         return 0;
     }
     if (curl_global_init(CURL_GLOBAL_SSL) != CURLE_OK) {
-        message("Cannot initialize TLS");
+        network_failed("Cannot initialize TLS");
         free(response);
         return 0;
     }
@@ -927,7 +1036,7 @@ static int network_thread(SceSize args, void *argp) {
     headers = curl_slist_append(headers, "Accept: application/json, application/x-ndjson");
     multi = curl_multi_init();
     if (!headers || !multi) {
-        message("Cannot initialize HTTPS");
+        network_failed("Cannot initialize HTTPS");
         curl_slist_free_all(headers);
         if (multi)
             curl_multi_cleanup(multi);
@@ -956,7 +1065,8 @@ static int network_thread(SceSize args, void *argp) {
                 want_stream = 0;
                 state_lock();
                 app.connected = 0;
-                app.pending_move = 0;
+                app.pending = 0;
+                app.account[0] = 0;
                 state_unlock();
                 if (!access_token[0])
                     message("Add your token to config.ini first");
@@ -981,10 +1091,6 @@ static int network_thread(SceSize args, void *argp) {
                     message("Wi-Fi + HTTPS OK. Certificate verified.");
             } else if (!due(cooldown)) {
                 message("Rate limit. Please wait.");
-                state_lock();
-                if (command.type == CMD_MOVE)
-                    app.pending_move = 0;
-                state_unlock();
             } else if (command.type == CMD_LIST) {
                 list_games(response);
             } else if (command.type == CMD_OPEN) {
@@ -998,55 +1104,29 @@ static int network_thread(SceSize args, void *argp) {
                     choose_game(&game);
             } else if (command.type == CMD_NEW_GAME) {
                 start_new_game(&command.options, response);
-            } else if (command.type == CMD_MOVE || command.type == CMD_RESIGN ||
-                       command.type == CMD_ABORT) {
-                char path[160];
-                state_lock();
-                move_ply = app.pos.ply;
-                int active_game = app.pos.valid && !app.pos.ended;
-                state_unlock();
-                if (!active_game || !game_id[0]) {
-                    message("No active game");
-                    state_lock();
-                    app.pending_move = 0;
-                    state_unlock();
-                } else {
-                    if (command.type == CMD_MOVE)
-                        snprintf(path, sizeof(path), "/api/board/game/%s/move/%s", game_id,
-                                 command.move);
-                    else
-                        snprintf(path, sizeof(path), "/api/board/game/%s/%s", game_id,
-                                 command.type == CMD_ABORT ? "abort" : "resign");
-                    int result = request(path, "", response);
-                    if (result == 1) {
-                        pending_at = now();
-                        message(command.type == CMD_MOVE ? "Move sent. Waiting for server..."
-                                                         : "Request sent. Waiting for server...");
-                    } else if (result < 0) {
-                        state_lock();
-                        app.pending_move = 0;
-                        state_unlock();
-                    } else {
-                        pending_at = now();
-                        close_stream();
-                        want_stream = 1;
-                        retry_at = 0;
-                    }
-                }
-            }
+            } else
+                board_action(&command, response);
             state_lock();
+            if (cancelled) {
+                app.listed = 0;
+                strcpy(app.message, command.type == CMD_DIAGNOSTIC ? "Network test cancelled."
+                                                                   : "Request cancelled.");
+                cancelled = 0;
+            }
+            app.request_cancelable = 0;
+            app.searching = seeking;
             app.busy = 0;
             state_unlock();
         }
         state_lock();
-        int ended = app.pos.ended, pending = app.pending_move;
+        int ended = app.pos.ended, pending = app.pending && app.live;
         state_unlock();
         if (!want_stream || ended) {
             close_stream();
             if (ended)
                 want_stream = 0;
         }
-        if (pending && now() - pending_at > 10000 && due(cooldown)) {
+        if (pending && want_stream && now() - pending_at > 10000 && due(cooldown)) {
             close_stream();
             want_stream = 1;
             retry_at = 0;
@@ -1094,9 +1174,12 @@ static int network_thread(SceSize args, void *argp) {
                         rate_limited();
                     else if (status == 401 || status == 403 || status == 404) {
                         want_stream = 0;
-                        message("Board API denied. Check token and game type.");
+                        message(status == 404 ? "Game unavailable. Refresh current games."
+                                              : "Board API denied. Check token and game type.");
                     } else if (result != CURLE_OK)
                         curl_error(result);
+                    else if (want_stream)
+                        message("Connection lost. Reconnecting...");
                     retry_at = now() + (unsigned int)retry_delay * 1000;
                     if (retry_delay < 30)
                         retry_delay *= 2;
@@ -1121,13 +1204,27 @@ static int network_thread(SceSize args, void *argp) {
             if (stream && now() - game_activity > 45000) {
                 close_stream();
                 retry_at = now() + 2000;
+                message("Stream timed out. Reconnecting...");
             }
             if (stream || events || seek) {
                 int fds;
                 curl_multi_wait(multi, NULL, 0, 100, &fds);
             }
         }
+        if (!want_stream && game_id[0] && !ended) {
+            game_id[0] = 0;
+            state_lock();
+            app.current.id[0] = 0;
+            app.pos.valid = 0;
+            app.pending = 0;
+            app.live = 0;
+            state_unlock();
+        }
         maintain_search(response);
+        /* Publish the end of a search only after its game or error is ready. */
+        state_lock();
+        app.searching = seeking;
+        state_unlock();
         sceKernelDelayThread(20000);
     }
     stop_search();
@@ -1150,5 +1247,5 @@ void network_start(void) {
     SceUID thread = sceKernelCreateThread("lichess_https", network_thread, 0x18, 256 * 1024,
                                           PSP_THREAD_ATTR_USER, NULL);
     if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0)
-        message("Cannot start network thread");
+        network_failed("Cannot start network thread");
 }

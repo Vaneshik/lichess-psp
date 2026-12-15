@@ -6,9 +6,9 @@
 typedef struct {
     Position pos;
     Game games[8], current;
-    int game_count, connected, busy, pending_move, revision, searching;
-    unsigned int clock_at;
-    int request_active, request_cancelable;
+    int game_count, connected, busy, pending, revision, searching, listed, live;
+    unsigned int clock_at, cooldown_until, presence_at;
+    int request_active, request_cancelable, network_failed;
     unsigned int request_started;
     char request_phase[24];
     char account[32], message[96];
@@ -23,7 +23,11 @@ enum {
     CMD_RESIGN,
     CMD_DIAGNOSTIC,
     CMD_CANCEL_SEARCH,
-    CMD_ABORT
+    CMD_ABORT,
+    CMD_DRAW,
+    CMD_DECLINE,
+    CMD_CLAIM_WIN,
+    CMD_CLAIM_DRAW
 };
 typedef struct {
     int type, index;
@@ -40,5 +44,9 @@ void state_unlock(void);
 int submit(int type, int index, const char *move);
 int submit_game(const GameOptions *options);
 void network_start(void);
-void cancel_network_test(void);
+void cancel_request(void);
+static inline int claim_available(const AppState *s, unsigned int now) {
+    return s->live && s->pos.opponent_gone && s->pos.claim_seconds >= 0 &&
+           (now - s->presence_at) / 1000 >= (unsigned int)s->pos.claim_seconds;
+}
 #endif

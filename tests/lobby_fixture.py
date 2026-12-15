@@ -12,11 +12,52 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 lock = threading.Lock()
-state = {"scenario": "match", "requests": [], "game": False, "color": "black", "generation": 0, "cancellations": 0}
+state = {"generation": 0}
+
+
+def reset(scenario):
+    playing = scenario in ("resume", "draw", "promotion", "lost_move", "reconnect", "gone", "returns")
+    state.update(scenario=scenario, requests=[], game=playing, color="white",
+                 generation=state["generation"] + 1, cancellations=0, status="started",
+                 moves="" if scenario == "promotion" else "e2e4 e7e5 g1f3 b8c6",
+                 offer="black" if scenario == "draw" else None,
+                 clock=600000, increment=5000, rated=False, level=None)
+
+
+def start_game(form, ai):
+    color = form.get("color")
+    if color not in ("black", "white"):
+        color = "black"
+    state.update(game=True, color=color, generation=state["generation"] + 1,
+                 status="started", moves="e2e4" if color == "black" else "", offer=None,
+                 clock=int(form["clock.limit"]) * 1000 if ai else int(form["time"]) * 60000,
+                 increment=int(form["clock.increment" if ai else "increment"]) * 1000,
+                 rated=form.get("rated") == "true", level=int(form["level"]) if ai else None)
+
+
+def game_state():
+    event = dict(type="gameState", moves=state["moves"], status=state["status"],
+                 wtime=state["clock"], btime=state["clock"])
+    if state["offer"]:
+        event[state["offer"][0] + "draw"] = True
+    if state["status"] == "resign":
+        event["winner"] = "black" if state["color"] == "white" else "white"
+    if state["status"] == "timeout":
+        event["winner"] = state["color"]
+    return event
+
+
+reset("match")
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            pass  # The PSP closes its streams on cancellation or exit.
 
     def log_message(self, *args):
         pass
@@ -45,7 +86,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def authenticated(self):
-        if self.headers.get("Authorization") != "Bearer fixture_token" or not self.headers.get("User-Agent", "").startswith("PSP-LICHESS-TEST-BUILD/"):
+        expected = None if self.path == "/api/version" else "Bearer fixture_token"
+        if self.headers.get("Authorization") != expected or not self.headers.get("User-Agent", "").startswith("PSP-LICHESS-TEST-BUILD/"):
             self.json({"error": "fixture requires dummy credentials and test build"}, 401)
             return False
         return True
@@ -64,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__control":
             scenario = parse_qs(urlsplit(self.path).query).get("scenario", ["match"])[0]
             with lock:
-                state.update(scenario=scenario, requests=[], game=False, generation=state["generation"] + 1, cancellations=0)
+                reset(scenario)
             self.json({"ok": True})
             return
         if not self.authenticated():
@@ -81,10 +123,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/account/playing":
             with lock:
                 scenario = state["scenario"]
+            if scenario == "list_error":
+                self.json({"error": "Could not load your games"}, 503)
+                return
             if scenario == "slow":
                 time.sleep(28)  # Exceeds the old 25-second whole-request budget.
             with lock:
-                games = [{"gameId": "test0001", "color": state["color"], "opponent": {"username": "FixtureOpponent"}, "variant": {"key": "standard"}}] if state["game"] else []
+                white_turn = len(state["moves"].split()) % 2 == 0
+                games = [{"gameId": "test0001", "color": state["color"],
+                          "opponent": {"username": "FixtureOpponent"},
+                          "isMyTurn": white_turn == (state["color"] == "white"),
+                          "secondsLeft": state["clock"] // 1000,
+                          "variant": {"key": "standard"}}] if state["game"] else []
             self.json({"nowPlaying": games})
         elif path == "/api/stream/event":
             self.stream()
@@ -105,19 +155,42 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/board/game/stream/test0001":
             self.stream()
             with lock:
-                color = state["color"]
-            moves = "e2e4" if color == "black" else ""
-            game_state = {"type": "gameState", "moves": moves, "status": "started", "wtime": 600000, "btime": 600000}
+                color, generation = state["color"], state["generation"]
+                opponent = {"aiLevel": state["level"]} if state["level"] else {"name": "FixtureOpponent", "rating": 1512}
+                user = {"name": "FixtureUser", "rating": 1497}
+                promotion = state["scenario"] == "promotion"
+                last = game_state()
+                full = dict(type="gameFull", variant={"key": "fromPosition" if promotion else "standard"},
+                            initialFen="7k/P7/8/8/8/8/8/K7 w - - 0 1" if promotion else "startpos",
+                            white=user if color == "white" else opponent,
+                            black=user if color == "black" else opponent,
+                            clock={"initial": state["clock"], "increment": state["increment"]},
+                            rated=state["rated"], state=last)
+                drop = state["scenario"] == "reconnect"
+                scenario = state["scenario"]
+                if drop:
+                    state["scenario"] = "resume"
             try:
-                self.chunk({"type": "gameFull", "variant": {"key": "standard"}, "initialFen": "startpos", "white": {"name": "FixtureOpponent" if color == "black" else "FixtureUser"}, "black": {"name": "FixtureUser" if color == "black" else "FixtureOpponent"}, "state": game_state})
-                for _ in range(1200):
+                self.chunk(full)
+                if scenario in ("gone", "returns"):
+                    self.chunk(dict(type="opponentGone", gone=True, claimWinInSeconds=2))
+                if drop:
+                    self.end_stream()
+                    return
+                for tick in range(1200):
+                    if scenario == "returns" and tick == 20:
+                        self.chunk(dict(type="opponentGone", gone=False))
                     with lock:
-                        active = state["game"]
-                    if not active:
-                        self.chunk(dict(game_state, status="aborted"))
+                        changed = generation != state["generation"]
+                        current = game_state()
+                    if changed:
                         self.end_stream()
                         break
-                    self.chunk()
+                    self.chunk(current if current != last else None)
+                    last = current
+                    if current["status"] != "started":
+                        self.end_stream()
+                        break
                     time.sleep(0.15)
             except (OSError, ssl.SSLError):
                 pass
@@ -133,7 +206,11 @@ class Handler(BaseHTTPRequestHandler):
         self.record(path, form)
         if path == "/api/challenge/ai":
             with lock:
-                state.update(game=True, color=form.get("color") if form.get("color") in ("white", "black") else "black", generation=state["generation"] + 1)
+                start_game(form, ai=True)
+                color = state["color"]
+                if state["scenario"] == "lost_creation":
+                    self.close_connection = True
+                    return
                 color = state["color"]
             self.json({"id": "test0001", "player": color}, 201)
         elif path == "/api/board/seek":
@@ -148,16 +225,37 @@ class Handler(BaseHTTPRequestHandler):
                     self.chunk()
                     if scenario == "match" and index == 4:
                         with lock:
-                            state.update(game=True, color="black", generation=state["generation"] + 1)
+                            start_game(form, ai=False)
                         self.end_stream()
                         return
                     time.sleep(0.15)
             except (OSError, ssl.SSLError):
                 with lock:
                     state["cancellations"] += 1
+        elif path.startswith("/api/board/game/test0001/move/"):
+            move = path.rsplit("/", 1)[1]
+            with lock:
+                state.update(moves=(state["moves"] + " " + move).strip(), offer=None)
+                if state["scenario"] == "lost_move":
+                    self.close_connection = True
+                    return
+            self.json({"ok": True})
+        elif path in ("/api/board/game/test0001/draw/yes", "/api/board/game/test0001/draw/no"):
+            with lock:
+                if path.endswith("/no"):
+                    state["offer"] = None
+                elif state["offer"] and state["offer"] != state["color"]:
+                    state.update(game=False, status="draw", offer=None)
+                else:
+                    state["offer"] = state["color"]
+            self.json({"ok": True})
+        elif path in ("/api/board/game/test0001/claim-victory", "/api/board/game/test0001/claim-draw"):
+            with lock:
+                state.update(game=False, status="timeout" if path.endswith("victory") else "draw")
+            self.json({"ok": True})
         elif path in ("/api/board/game/test0001/abort", "/api/board/game/test0001/resign"):
             with lock:
-                state["game"] = False
+                state.update(game=False, status="aborted" if path.endswith("/abort") else "resign")
             self.json({"ok": True})
         else:
             self.json({"error": "fixture route missing"}, 404)

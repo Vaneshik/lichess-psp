@@ -11,7 +11,50 @@ static void replay(Position *p, const char *moves) {
              moves);
     assert(position_event(p, json, strlen(json)) == 1);
 }
+static void check_local_game(void) {
+    LocalGame game;
+    local_start(&game);
+    Position *p = &game.pos;
+    assert(!local_play(&game, "e2e5") && !local_play(&game, "e7e5"));
+    assert(p->ply == 0 && p->turn == 'w');
+    assert(local_play(&game, "f2f3") && local_play(&game, "e7e5"));
+    assert(local_play(&game, "g2g4") && local_play(&game, "d8h4"));
+    assert(p->ended && p->winner == 'b' && !strcmp(p->reason, "mate"));
+    assert(!local_play(&game, "a2a3"));
+    Position frame = {0};
+    assert(position_review(p, 3, &frame) && frame.board[59] == 'q' && frame.turn == 'b');
+    assert(position_review(p, 4, &frame) && !memcmp(frame.board, p->board, 64));
+    assert(position_review(p, 0, &frame) && frame.board[13] == 'P');
+    assert(!position_review(p, 5, &frame) && p->ended && p->board[31] == 'q');
+    local_start(&game);
+    for (int i = 0; i < 2; ++i) {
+        assert(local_play(&game, "g1f3") && local_play(&game, "g8f6"));
+        assert(local_play(&game, "f3g1") && local_play(&game, "f6g8"));
+        assert(p->ended == i);
+    }
+    assert(!p->winner && !strcmp(p->reason, "repetition"));
+
+    local_start(&game);
+    assert(position_fen(p, "7k/5K2/8/6Q1/8/8/8/8 w - - 0 42"));
+    assert(local_play(&game, "g5g6") && !strcmp(p->reason, "stalemate"));
+    local_start(&game);
+    assert(position_fen(p, "7k/P7/8/8/8/8/8/K7 w - - 0 1"));
+    assert(!local_play(&game, "a7a8") && local_play(&game, "a7a8n"));
+    assert(p->board[56] == 'N' && p->ended && !strcmp(p->reason, "insufficientMaterial"));
+    local_start(&game);
+    assert(position_fen(p, "7k/8/8/8/8/8/8/K3R3 w - - 99 51"));
+    assert(local_play(&game, "e1e3") && !strcmp(p->reason, "fiftyMoves"));
+    /* The e-pawn is pinned. Removing both pawns would expose the king. */
+    local_start(&game);
+    assert(position_fen(p, "7k/8/8/r2pP2K/8/8/8/8 w - d6 0 2"));
+    assert(!local_play(&game, "e5d6") && local_play(&game, "e5e6"));
+    local_start(&game);
+    assert(position_fen(p, "4kr2/8/8/8/8/8/8/R3K2R w KQ - 0 1"));
+    assert(!local_play(&game, "e1g1") && local_play(&game, "e1c1"));
+    assert(p->board[2] == 'K' && p->board[3] == 'R' && !p->castles);
+}
 int main(void) {
+    check_local_game();
     Position p = {0};
     const char *full =
         "{\"type\":\"gameFull\",\"variant\":{\"key\":\"standard\"},\"initialFen\":\"startpos\","
@@ -20,6 +63,12 @@ int main(void) {
     assert(position_event(&p, full, strlen(full)) == 1);
     assert(p.ply == 2 && p.turn == 'w' && p.board[28] == 'P' && p.board[36] == 'p');
     assert(!strcmp(p.white, "alice") && !strcmp(p.black, "Lichess AI 1"));
+    const char *gone = "{\"type\":\"opponentGone\",\"gone\":true,\"claimWinInSeconds\":50}";
+    assert(position_event(&p, gone, strlen(gone)) == PRESENCE_UPDATED);
+    assert(p.opponent_gone && p.claim_seconds == 50 && p.ply == 2 && p.wtime == 600000);
+    const char *back = "{\"type\":\"opponentGone\",\"gone\":false}";
+    assert(position_event(&p, back, strlen(back)) == PRESENCE_UPDATED);
+    assert(!p.opponent_gone && p.claim_seconds < 0);
     replay(&p, "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8");
     assert(p.board[6] == 'K' && p.board[4] == 'R' && p.board[7] == '.');
     assert(p.board[62] == 'k' && p.board[61] == 'r' && p.board[63] == '.');
@@ -33,6 +82,14 @@ int main(void) {
     replay(&p, "e1c1 e8c8");
     assert(p.board[2] == 'K' && p.board[3] == 'R' && p.board[0] == '.');
     assert(p.board[58] == 'k' && p.board[59] == 'r');
+    replay(&p, "e1h1 e8a8");
+    assert(p.board[6] == 'K' && p.board[5] == 'R' && p.board[7] == '.');
+    assert(p.board[58] == 'k' && p.board[59] == 'r' && !strcmp(p.last, "e8c8"));
+    const char *offer = "{\"type\":\"gameState\",\"moves\":\"e1h1 e8a8\","
+                        "\"status\":\"started\",\"bdraw\":true}";
+    assert(position_event(&p, offer, strlen(offer)) == 1 && p.draw_offer == 'b');
+    replay(&p, "e1h1 e8a8");
+    assert(!p.draw_offer);
     strcpy(p.initial, "7k/P7/8/8/8/8/7p/K7 w - - 0 1");
     replay(&p, "a7a8n h2h1q");
     assert(p.board[56] == 'N' && p.board[7] == 'q');
@@ -47,6 +104,9 @@ int main(void) {
     const char *end = "{\"type\":\"gameState\",\"moves\":\"a7a8n "
                       "h2h1q\",\"status\":\"resign\",\"winner\":\"white\"}";
     assert(position_event(&p, end, strlen(end)) == 1 && p.ended && !strcmp(p.status, "white wins"));
+    assert(p.winner == 'w' && !strcmp(p.reason, "resign"));
+    Position frame = {0};
+    assert(position_review(&p, 1, &frame) && frame.board[56] == 'N' && frame.board[15] == 'p');
     assert(p.wtime == -1 && p.btime == -1);
     Game games[4];
     const char *list =
@@ -59,6 +119,12 @@ int main(void) {
     assert(parse_games(list, games, 1) == 1);
     assert(parse_games("{\"nowPlaying\":[]}", games, 4) == 0);
     assert(parse_games("{\"error\":\"bad\"}", games, 4) == -1);
+    const char *compatible =
+        "{\"nowPlaying\":[{\"gameId\":\"skipped1\",\"compat\":{\"board\":false}},"
+        "{\"gameId\":\"ongoing1\",\"color\":\"black\",\"isMyTurn\":true,\"secondsLeft\":32}]}";
+    assert(parse_games(compatible, games, 4) == 1 && games[0].my_turn &&
+           games[0].seconds_left == 32 && !strcmp(games[0].id, "ongoing1"));
+    assert(parse_games("{\"nowPlaying\":[{\"gameId\":\"broken\"}]}", games, 4) == -1);
     char error[32];
     assert(json_error("{\"error\":\"Illegal move\"}", error, sizeof(error)) &&
            !strcmp(error, "Illegal move"));

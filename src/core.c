@@ -79,86 +79,23 @@ int json_error(const char *s, char *out, size_t cap) {
     return json_string(s, "error", out, cap);
 }
 
-int position_fen(Position *p, const char *fen) {
-    if (!strcmp(fen, "startpos"))
-        fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    int rank = 7, file = 0;
-    memset(p->board, '.', 64);
-    while (*fen && *fen != ' ') {
-        char c = *fen++;
-        if (c == '/') {
-            if (file != 8 || rank == 0)
-                return 0;
-            --rank;
-            file = 0;
-        } else if (c >= '1' && c <= '8') {
-            file += c - '0';
-            if (file > 8)
-                return 0;
-        } else {
-            if (!strchr("prnbqkPRNBQK", c) || file >= 8)
-                return 0;
-            p->board[rank * 8 + file++] = c;
-        }
-    }
-    if (rank != 0 || file != 8)
-        return 0;
-    p->turn = *fen == ' ' && fen[1] == 'b' ? 'b' : 'w';
-    p->ply = 0;
-    p->last[0] = 0;
-    p->valid = 1;
-    return 1;
-}
-static int square(const char *s) {
-    return s[0] >= 'a' && s[0] <= 'h' && s[1] >= '1' && s[1] <= '8' ? (s[1] - '1') * 8 + s[0] - 'a'
-                                                                    : -1;
-}
-int position_move(Position *p, const char *move) {
-    size_t len = strlen(move);
-    if (len != 4 && len != 5)
-        return 0;
-    int a = square(move), b = square(move + 2);
-    if (a < 0 || b < 0 || a == b || p->board[a] == '.')
-        return 0;
-    char piece = p->board[a];
-    if ((isupper((unsigned char)piece) ? 'w' : 'b') != p->turn)
-        return 0;
-    if (len == 5 && (tolower((unsigned char)piece) != 'p' || !strchr("qrbn", move[4])))
-        return 0;
-    if (tolower((unsigned char)piece) == 'p' && a % 8 != b % 8 && p->board[b] == '.') {
-        int captured = b + (isupper((unsigned char)piece) ? -8 : 8);
-        if (captured < 0 || captured >= 64)
-            return 0;
-        p->board[captured] = '.'; /* en passant */
-    }
-    if (tolower((unsigned char)piece) == 'k' && abs(a - b) == 2) {
-        int rook_from = b > a ? a + 3 : a - 4, rook_to = b > a ? a + 1 : a - 1;
-        if (rook_from < 0 || rook_from >= 64)
-            return 0;
-        p->board[rook_to] = p->board[rook_from];
-        p->board[rook_from] = '.';
-    }
-    p->board[b] =
-        len == 5 ? (isupper((unsigned char)piece) ? (char)toupper(move[4]) : move[4]) : piece;
-    p->board[a] = '.';
-    p->turn = p->turn == 'w' ? 'b' : 'w';
-    ++p->ply;
-    snprintf(p->last, sizeof(p->last), "%s", move);
-    return 1;
-}
-static void player(const Json *j, const char *key, char *out) {
+static int player(const Json *j, const char *key, char *out) {
     int obj = field(j, 0, key), n = field(j, obj, "name");
-    if (n >= 0)
-        str(j, n, out, 32);
-    else {
-        int ai = number(j, obj, "aiLevel", 0);
+    int ai = number(j, obj, "aiLevel", 0);
+    str(j, n, out, 32);
+    if (!out[0])
         snprintf(out, 32, ai ? "Lichess AI %d" : "Opponent", ai);
-    }
+    return number(j, obj, "rating", 0);
 }
 int position_event(Position *p, const char *s, size_t len) {
     Json j;
     if (!parse(&j, s, len))
         return -1;
+    if (eq(&j, field(&j, 0, "type"), "opponentGone")) {
+        p->opponent_gone = eq(&j, field(&j, 0, "gone"), "true");
+        p->claim_seconds = p->opponent_gone ? number(&j, 0, "claimWinInSeconds", -1) : -1;
+        return PRESENCE_UPDATED;
+    }
     int full = eq(&j, field(&j, 0, "type"), "gameFull");
     if (!full && !eq(&j, field(&j, 0, "type"), "gameState"))
         return 0;
@@ -171,12 +108,19 @@ int position_event(Position *p, const char *s, size_t len) {
         str(&j, field(&j, 0, "initialFen"), next.initial, sizeof(next.initial));
         if (!next.initial[0])
             strcpy(next.initial, "startpos");
-        player(&j, "white", next.white);
-        player(&j, "black", next.black);
+        next.white_rating = player(&j, "white", next.white);
+        next.black_rating = player(&j, "black", next.black);
+        next.ai = number(&j, field(&j, 0, "black"), "aiLevel", 0) ||
+                  number(&j, field(&j, 0, "white"), "aiLevel", 0);
+        next.rated = eq(&j, field(&j, 0, "rated"), "true");
+        int clock = field(&j, 0, "clock");
+        next.initial_ms = number(&j, clock, "initial", 0);
+        next.increment_ms = number(&j, clock, "increment", 0);
     }
     int state = full ? field(&j, 0, "state") : 0;
     int moves = field(&j, state, "moves");
-    if (moves < 0 || !next.initial[0] || !position_fen(&next, next.initial))
+    if (moves < 0 || j.t[moves].type != JSMN_STRING || !next.initial[0] ||
+        !position_fen(&next, next.initial))
         return -1;
     for (int i = j.t[moves].start; i < j.t[moves].end;) {
         while (i < j.t[moves].end && s[i] == ' ')
@@ -195,16 +139,58 @@ int position_event(Position *p, const char *s, size_t len) {
             return -1;
     }
     str(&j, field(&j, state, "status"), next.status, sizeof(next.status));
+    if (!next.status[0])
+        return -1;
+    strcpy(next.reason, next.status);
     next.wtime = number(&j, state, "wtime", -1);
     next.btime = number(&j, state, "btime", -1);
+    int expiration = field(&j, state, "expiration");
+    next.expiration_ms =
+        number(&j, expiration, "millisToMove", 0) - number(&j, expiration, "idleMillis", 0);
     next.ended = strcmp(next.status, "started") && strcmp(next.status, "created");
+    if (!full && !next.ended && next.ply == p->ply) {
+        next.opponent_gone = p->opponent_gone;
+        next.claim_seconds = p->claim_seconds;
+    }
     if (next.ended) {
         char winner[12];
         str(&j, field(&j, state, "winner"), winner, sizeof(winner));
-        if (winner[0])
+        if (!strcmp(winner, "white") || !strcmp(winner, "black")) {
+            next.winner = winner[0];
             snprintf(next.status, sizeof(next.status), "%s wins", winner);
-    }
+        }
+    } else if (eq(&j, field(&j, state, "wdraw"), "true"))
+        next.draw_offer = 'w';
+    else if (eq(&j, field(&j, state, "bdraw"), "true"))
+        next.draw_offer = 'b';
     *p = next;
+    return GAME_UPDATED;
+}
+static int read_game(const Json *j, int obj, Game *game) {
+    int key = field(j, field(j, obj, "variant"), "key");
+    if ((key >= 0 && !eq(j, key, "standard") && !eq(j, key, "fromPosition")) ||
+        eq(j, field(j, field(j, obj, "compat"), "board"), "false"))
+        return 0;
+    Game next = {0};
+    int id = field(j, obj, "gameId");
+    if (id < 0)
+        id = field(j, obj, "id");
+    str(j, id, next.id, sizeof(next.id));
+    if (strlen(next.id) != 8)
+        return -1;
+    for (int i = 0; i < 8; ++i)
+        if (!isalnum((unsigned char)next.id[i]))
+            return -1;
+    int color = field(j, obj, "color");
+    if (!eq(j, color, "white") && !eq(j, color, "black"))
+        return -1;
+    next.color = eq(j, color, "black") ? 'b' : 'w';
+    next.my_turn = eq(j, field(j, obj, "isMyTurn"), "true");
+    next.seconds_left = number(j, obj, "secondsLeft", -1);
+    str(j, field(j, field(j, obj, "opponent"), "username"), next.opponent, sizeof(next.opponent));
+    if (!next.opponent[0])
+        strcpy(next.opponent, "Opponent");
+    *game = next;
     return 1;
 }
 int parse_games(const char *s, Game *games, int cap) {
@@ -215,18 +201,10 @@ int parse_games(const char *s, Game *games, int cap) {
     if (arr < 0 || j.t[arr].type != JSMN_ARRAY)
         return -1;
     for (int i = arr + 1; i < j.n && j.t[i].start < j.t[arr].end && count < cap; i = skip(&j, i)) {
-        int variant = field(&j, i, "variant"), key = field(&j, variant, "key");
-        if (key >= 0 && !eq(&j, key, "standard") && !eq(&j, key, "fromPosition"))
-            continue;
-        Game *g = &games[count];
-        memset(g, 0, sizeof(*g));
-        str(&j, field(&j, i, "gameId"), g->id, sizeof(g->id));
-        char color[8];
-        str(&j, field(&j, i, "color"), color, sizeof(color));
-        g->color = !strcmp(color, "black") ? 'b' : 'w';
-        str(&j, field(&j, field(&j, i, "opponent"), "username"), g->opponent, sizeof(g->opponent));
-        if (g->id[0])
-            ++count;
+        int result = read_game(&j, i, &games[count]);
+        if (result < 0)
+            return -1;
+        count += result;
     }
     return count;
 }
@@ -236,29 +214,5 @@ int parse_game_start(const char *s, Game *game) {
         return -1;
     if (!eq(&j, field(&j, 0, "type"), "gameStart"))
         return 0;
-    int obj = field(&j, 0, "game"), variant = field(&j, obj, "variant");
-    int key = field(&j, variant, "key");
-    if (key >= 0 && !eq(&j, key, "standard") && !eq(&j, key, "fromPosition"))
-        return 0;
-    Game next;
-    memset(&next, 0, sizeof(next));
-    int id = field(&j, obj, "gameId");
-    if (id < 0)
-        id = field(&j, obj, "id");
-    str(&j, id, next.id, sizeof(next.id));
-    if (strlen(next.id) != 8)
-        return -1;
-    for (int i = 0; i < 8; ++i)
-        if (!isalnum((unsigned char)next.id[i]))
-            return -1;
-    int color = field(&j, obj, "color");
-    if (!eq(&j, color, "white") && !eq(&j, color, "black"))
-        return -1;
-    next.color = eq(&j, color, "black") ? 'b' : 'w';
-    str(&j, field(&j, field(&j, obj, "opponent"), "username"), next.opponent,
-        sizeof(next.opponent));
-    if (!next.opponent[0])
-        strcpy(next.opponent, "Opponent");
-    *game = next;
-    return 1;
+    return read_game(&j, field(&j, 0, "game"), game);
 }

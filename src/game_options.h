@@ -11,6 +11,5 @@ typedef struct {
 } ClockPreset;
 #define CLOCK_PRESET_COUNT 4
 extern const ClockPreset clock_presets[CLOCK_PRESET_COUNT];
-extern const char *const color_names[3];
 int game_form(const GameOptions *options, char *out, size_t cap);
 #endif
