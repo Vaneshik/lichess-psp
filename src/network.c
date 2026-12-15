@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 
 AppState app;
@@ -28,6 +29,8 @@ static Command queued;
 static struct curl_slist *headers;
 static unsigned int cooldown, retry_at, pending_at;
 static int network_initialized, move_ply, retry_delay = 2;
+/* A move got HTTP 400; the next gameFull decides whether it was applied. */
+static int pending_rejected;
 static int common_loaded, inet_loaded;
 static CURL *stream;
 static CURL *request_session;
@@ -44,6 +47,11 @@ static long stream_http;
 static unsigned int game_activity;
 static unsigned int game_started;
 static uint32_t last_verify_flags;
+/* Socket of the last request connection and the result of making its close abortive. */
+static int last_socket = -1, last_linger = 1;
+static void close_stream(void);
+static void stop_search(void);
+static int connect_wifi(void);
 extern time_t __real_time(time_t *out); /* Diagnostic-only access to the unwrapped libc clock. */
 
 static unsigned int now(void) {
@@ -371,6 +379,55 @@ static void trace_transfer(CURL *curl, const char *operation, CURLcode result,
         fclose(file);
     }
 }
+static void timing_note(const char *note) {
+    if (!diagnostics)
+        return;
+    FILE *file = fopen("request-timing.log", "ab");
+    if (file) {
+        fprintf(file, "%u note %s\n", now(), note);
+        fclose(file);
+    }
+}
+/* Close request sockets abortively (linger 0): curl closes a request connection only
+ * after its response has been read completely, so nothing is lost. The fd= and linger=
+ * values in request-timing.log show the result.
+ * curl's fd is a libcglue descriptor, not a sceNetInet socket id: use setsockopt(),
+ * which maps it to the real socket. */
+static int request_socket(void *opaque, curl_socket_t fd, curlsocktype purpose) {
+    (void)opaque;
+    if (purpose == CURLSOCKTYPE_IPCXN) {
+        struct linger option = {1, 0};
+        last_socket = (int)fd;
+        last_linger = setsockopt(fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option));
+    }
+    return CURL_SOCKOPT_OK;
+}
+/* A connect that never completed: drop every cached connection and rejoin the
+ * access point, so the next request (or the stream) starts from a clean stack.
+ * Lobby streams share the dead link, so the search ends too. */
+static void recover_network(void) {
+    timing_note("connect stalled; resetting HTTPS session and Wi-Fi");
+    message("Connection stalled. Reconnecting Wi-Fi...");
+    if (request_session) {
+        curl_easy_cleanup(request_session);
+        request_session = NULL;
+    }
+    close_stream();
+    stop_search();
+    retry_at = 0;
+    int state = 0;
+    sceNetApctlDisconnect();
+    unsigned int disconnect_at = now();
+    while (running && sceNetApctlGetState(&state) >= 0 && state != 0 &&
+           now() - disconnect_at < 3000)
+        sceKernelDelayThread(50000);
+    net_log("recover: Wi-Fi reset", state);
+    /* Rejoin now: list, lobby and game requests do not call connect_wifi() themselves. */
+    int rejoined = connect_wifi();
+    timing_note(rejoined ? "recover: Wi-Fi rejoined" : "recover: Wi-Fi rejoin failed");
+    if (rejoined)
+        message("Connection stalled; Wi-Fi reconnected. Try again.");
+}
 static void rate_limited(void) {
     cooldown = now() + 61000;
     message("Rate limit. Wait 61 seconds.");
@@ -417,7 +474,11 @@ static int request(const char *path, const char *post, Response *response) {
     /* Reset options, but retain the verified connection, DNS and TLS session cache. */
     curl_easy_reset(curl);
     configure_handle(curl, path);
+    curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, request_socket);
+    last_socket = -1;
+    last_linger = 1;
     char detail[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, detail);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive);
@@ -435,8 +496,18 @@ static int request(const char *path, const char *post, Response *response) {
             curl_easy_setopt(curl, CURLOPT_DEBUGDATA, log);
         }
     }
-    if (post)
+    if (post) {
+        /* curl can replay a POST on a reused connection if the server applied it and
+         * then closed without a response. Game creation must never be duplicated, so
+         * it starts on a fresh connection. Board actions reuse the connection: the PSP
+         * stops completing new TCP connects after about 45 per session (curl 28,
+         * tcp=0, not fixed by linger 0 or a Wi-Fi rejoin), and a replayed board action
+         * is harmless: Lichess rejects the copy with HTTP 400, which the move handler
+         * reconciles from the game stream. */
+        if (strncmp(path, "/api/board/game/", 16) != 0)
+            curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post);
+    }
     unsigned int started = now();
     request_started_at = started;
     test_cancelled = 0;
@@ -465,6 +536,17 @@ static int request(const char *path, const char *post, Response *response) {
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     trace_transfer(curl, !strncmp(path, "/api/board/game/", 16) ? "board-command" : path, result,
                    started);
+    double connected_at = 0;
+    long new_connections = 0;
+    curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME, &connected_at);
+    curl_easy_getinfo(curl, CURLINFO_NUM_CONNECTS, &new_connections);
+    int stalled = !test_cancelled && new_connections > 0 && connected_at <= 0 &&
+                  (result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT);
+    if (last_socket >= 0) {
+        char note[48];
+        snprintf(note, sizeof(note), "socket fd=%d linger=%d", last_socket, last_linger);
+        timing_note(note);
+    }
     if (result == CURLE_PEER_FAILED_VERIFICATION) {
         FILE *verify_log = diagnostics ? fopen("tls-verify.log", "ab") : NULL;
         if (verify_log) {
@@ -478,6 +560,10 @@ static int request(const char *path, const char *post, Response *response) {
     curl_easy_reset(curl);
     if (log)
         fclose(log);
+    if (stalled) {
+        recover_network();
+        return 0;
+    }
     if (status == 429) {
         rate_limited();
         return 0;
@@ -580,9 +666,14 @@ static size_t stream_receive(char *ptr, size_t size, size_t nmemb, void *opaque)
                     json_string(stream_line, "type", event_type, sizeof(event_type));
                     if (!app.pending_move || app.pos.ply > move_ply || app.pos.ended ||
                         !strcmp(event_type, "gameFull")) {
+                        int rejected = pending_rejected && app.pending_move &&
+                                       app.pos.ply <= move_ply && !app.pos.ended;
                         app.pending_move = 0;
+                        pending_rejected = 0;
                         snprintf(app.message, sizeof(app.message), "%s",
-                                 app.pos.ended ? app.pos.status : "Connected to Lichess");
+                                 rejected       ? "Lichess rejected the move."
+                                 : app.pos.ended ? app.pos.status
+                                                 : "Connected to Lichess");
                     }
                     retry_delay = 2;
                 } else if (result < 0) {
@@ -1017,7 +1108,16 @@ static int network_thread(SceSize args, void *argp) {
                     else
                         snprintf(path, sizeof(path), "/api/board/game/%s/%s", game_id,
                                  command.type == CMD_ABORT ? "abort" : "resign");
+                    pending_rejected = 0;
                     int result = request(path, "", response);
+                    if (result == -400) {
+                        /* Usually a replay of an action Lichess already applied on a
+                         * reused connection. Let the fresh gameFull confirm or reject it. */
+                        timing_note("board-command HTTP 400; reconciling from game stream");
+                        message("Checking the game...");
+                        pending_rejected = command.type == CMD_MOVE;
+                        result = 0;
+                    }
                     if (result == 1) {
                         pending_at = now();
                         message(command.type == CMD_MOVE ? "Move sent. Waiting for server..."
@@ -1061,6 +1161,7 @@ static int network_thread(SceSize args, void *argp) {
         if (stream || events || seek) {
             int active;
             if (curl_multi_perform(multi, &active) != CURLM_OK) {
+                timing_note("curl_multi_perform failed; closing stream");
                 close_stream();
                 retry_at = now() + 3000;
                 if (seeking)
@@ -1119,6 +1220,7 @@ static int network_thread(SceSize args, void *argp) {
                 }
             }
             if (stream && now() - game_activity > 45000) {
+                timing_note("game-stream idle 45 s; reconnecting");
                 close_stream();
                 retry_at = now() + 2000;
             }
