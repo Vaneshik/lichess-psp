@@ -10,6 +10,7 @@ typedef enum {
     OPTIONS,
     PREFERENCES,
     CONTROLS,
+    ABOUT,
     SETUP,
     CURRENT,
     CONFIRM,
@@ -35,6 +36,10 @@ typedef enum {
     RESTART,
     END_LOCAL,
     CONFIGURE,
+    CHANGE_LANGUAGE,
+    CHECK_NETWORK,
+    FILE_LOGIN,
+    INFO,
     GUIDE,
     QUIT
 } Action;
@@ -43,8 +48,9 @@ typedef struct {
     Icon icon;
     const char *label;
 } MenuItem;
-enum { THEME, TARGETS, AUTO_FLIP, SOUND, PROFILE, TEST, ACCOUNT };
+enum { THEME, TARGETS, AUTO_FLIP, SOUND, PROFILE };
 enum { CLOCK_TYPE, STRENGTH, SIDE };
+enum { TAB_SETTINGS, TAB_GAME, TAB_NETWORK, TAB_HELP, TAB_COUNT };
 #define THEME_COUNT 3
 
 typedef struct {
@@ -55,7 +61,9 @@ typedef struct {
     char hint[192];
     Action confirm;
     GameOptions options;
-    int theme, show_targets, auto_flip, sound;
+    int theme, show_targets, auto_flip, sound, circle_confirm, twelve_hour;
+    int tab, tab_step, row_step;
+    unsigned int menu_at;
 } UI;
 extern UI ui;
 int menu_items(const AppState *s, MenuItem *items);

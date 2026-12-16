@@ -3,16 +3,16 @@
 #include <stdint.h>
 
 #define RGB(r, g, b) ((uint32_t)((r) | ((g) << 8) | ((b) << 16) | 0xff000000u))
-#define BG RGB(22, 21, 19)
-#define PANEL RGB(38, 36, 33)
-#define TILE RGB(48, 46, 43)
-#define LINE RGB(62, 60, 56)
-#define FG RGB(239, 238, 236)
-#define MUTED RGB(184, 181, 176)
-#define DIM RGB(155, 151, 145)
-#define BLUE RGB(111, 178, 240)
-#define GREEN RGB(157, 203, 97)
-#define ORANGE RGB(255, 165, 83)
+#define BG RGB(15, 23, 35)
+#define PANEL RGB(28, 40, 56)
+#define TILE RGB(39, 54, 72)
+#define LINE RGB(74, 91, 111)
+#define FG RGB(250, 252, 255)
+#define MUTED RGB(202, 215, 230)
+#define DIM RGB(159, 180, 203)
+#define BLUE RGB(156, 212, 255)
+#define GREEN RGB(174, 223, 133)
+#define GOLD RGB(255, 215, 147)
 #define RED RGB(255, 135, 118)
 
 typedef enum { COORD, SMALL, BODY, ITEM, TITLE, DISPLAY } Font;
@@ -22,7 +22,7 @@ typedef enum {
     SETTINGS,
     HELP,
     EXIT,
-    PLUS,
+    LANGUAGE,
     GAMES,
     CROSS,
     CIRCLE,
@@ -35,8 +35,8 @@ typedef enum {
     DRAW,
     FLAG,
     WIFI,
-    BACK,
-    TICK,
+    DOCUMENT,
+    DETAILS,
     COMPUTER,
     UP_DOWN,
     SHUFFLE,
@@ -44,6 +44,10 @@ typedef enum {
 } Icon;
 int draw_init(void);
 void present(void);
+void wallpaper(void);
+void shade(int x, int y, int w, int h, uint32_t color, unsigned int alpha);
+void category(int x, int y, int index, int size, int opacity);
+void menu_icon(int x, int y, Icon symbol, int size, int opacity);
 void knight(int x, int y);
 void rect(int x, int y, int w, int h, uint32_t color);
 void box(int x, int y, int w, int h, uint32_t color);

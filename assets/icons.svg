@@ -16,8 +16,8 @@
     <g id="exit" transform="translate(64 0)">
       <path d="M8 1.6v6.2M4.6 3.6a5.8 5.8 0 1 0 6.8 0"/>
     </g>
-    <g id="new" transform="translate(80 0)">
-      <path d="M8 2.4v11.2M2.4 8h11.2" stroke-width="2"/>
+    <g id="language" transform="translate(80 0)">
+      <path d="M1 3.5h8M5 1.5v2M3 5.5q1 2.4 4 4.5M7 4q-.6 4-5.5 7m6 3 3.5-9 3.5 9m-6-2.7h5"/>
     </g>
     <g id="games" transform="translate(96 0)">
       <rect x="2" y="2" width="12" height="12" rx="1"/><path d="M2 8h12M8 2v12"/><path d="M2 2h6v6H2zm6 6h6v6H8z" fill="white" stroke="none"/>
@@ -55,11 +55,12 @@
     <g id="wifi" transform="translate(272 0)">
       <path d="M1 5q7-6 14 0M3.3 8q4.7-4.1 9.4 0M5.9 10.6q2.1-1.6 4.2 0M8 13h.05" stroke-width="1.8"/>
     </g>
-    <g id="back" transform="translate(288 0)">
-      <path d="m6 3-4 4 4 4M2 7h8a3 3 0 0 1 0 6H8"/>
+    <g id="file" transform="translate(288 0)">
+      <path d="M3 1.5h6.5l4 4v9H3ZM9.5 2v3.5H13M5.5 8.5H11m-5.5 3H10"/>
     </g>
-    <g id="check" transform="translate(304 0)">
-      <path d="m2 8 4 4 8-8" stroke-width="2"/>
+    <g id="details" transform="translate(304 0)">
+      <circle cx="8" cy="8" r="6.25"/>
+      <path d="M8 4.6v.2M6.9 7.3H8v4h1.2M7 11.3h1"/>
     </g>
     <g id="computer" transform="translate(320 0)">
       <rect x="1.5" y="2.3" width="13" height="9" rx="1.5"/><path d="M8 12v2m-3 0h6M5 6.6h.2M10.8 6.6h.2"/>

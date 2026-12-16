@@ -12,5 +12,7 @@ font_data:
 \name\()_end:
     .endm
     image knight
+    image cover
+    image categories
     image pieces
     image icons

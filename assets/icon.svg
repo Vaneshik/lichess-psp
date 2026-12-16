@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="144" height="80" viewBox="0 0 144 80">
+  <defs>
+    <clipPath id="frame"><rect width="144" height="80" rx="9"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <image width="144" height="82" y="-1" xlink:href="cover.svg"/>
+    <path fill="#061c3c" opacity=".3" d="M0 0h144v80H0z"/>
+    <image width="66" height="66" x="39" y="9" opacity=".55" xlink:href="knight.svg"/>
+    <image width="66" height="66" x="39" y="7" xlink:href="knight.svg"/>
+    <rect x=".5" y=".5" width="143" height="79" rx="9" fill="none" stroke="#fff" opacity=".34"/>
+  </g>
+</svg>

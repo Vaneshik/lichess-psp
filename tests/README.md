@@ -21,7 +21,9 @@ a personal token, and do not distribute a fixture build.
 
 3. Run the EBOOT in PPSSPP with networking enabled. Sign in, open **Quick pairing**
    on the home screen and start a human search. The fixture pairs it and serves
-   the game stream. Use **START** to abort or resign.
+   the game stream. Use **START** to abort or resign. The dialog initially
+   selects **No**. Confirm that a second Cross press leaves the game in
+   progress, then choose **Yes** and confirm.
 4. Control the fixture at `https://localhost:19443/__control?scenario=hold`
    to keep a seek open, `scenario=rate_limit` to return HTTP 429, or
    `scenario=match` for automatic matching. `/__state` lists requests and forms.
@@ -54,8 +56,20 @@ route clears the recorded requests. Inspect `/__state` after the action.
 For an offline check, start **Two players** and play f2f3, e7e5, g2g4, d8h4.
 Verify Black wins by checkmate. Press L once and verify the move list highlights
 g4, then R to show Qh4#. Use Circle to return to the result and Cross to start
-again. On the home screen, SELECT switches English and Russian. Restart and
-check that the selected language persists.
+again.
+
+## PSP menus and language
+
+- With a new memory stick and the PSP language set to Russian, check that the
+  app opens in English. Repeat with an old `preferences.ini` that has no
+  `russian` entry. The board and sound preferences should remain intact.
+- On the home screen, switch to Russian with SELECT. Restart and check that
+  Russian persists. Use **Settings → Language** to restore English.
+- Switch the emulator's confirmation button to Circle. Check that Circle starts
+  local play, selects a piece and confirms a move. Cross should deselect it.
+  The home screen, help and confirmations should all show the swapped buttons.
+- From Game, use Left for Settings, Right for Network and Right twice for Help.
+  Back should return to Game. Check both 12-hour and 24-hour system clocks.
 
 ## Phone sign-in
 
@@ -68,7 +82,7 @@ issues a single-use code. It omits the exchange form from `/__state`.
 
 - Check the name **MapleKnight** on the PSP. Choose Cross, restart and sign in
   again. The second sign-in should reach the account without showing a QR.
-  **Settings → Sign out** should remove `login.token` and preserve `config.ini`.
+  **Network → Sign out → Yes** should remove `login.token` and preserve `config.ini`.
 - With a new QR, select Square after the username appears. The game should
   connect without creating a token file. Circle should discard the sign-in.
 - Set `scenario=deny` or `scenario=reject_code` to test a browser cancellation

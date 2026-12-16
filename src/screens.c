@@ -1,12 +1,14 @@
 #include "ui.h"
+#include "version.h"
 #include <ctype.h>
+#include <psppower.h>
+#include <psprtc.h>
 #include <stdio.h>
 #include <string.h>
 
 #define SIDE_X 272
 #define MID_X 376
-#define FOCUS RGB(74, 49, 31)
-#define ACTIVE_MOVE RGB(45, 70, 92)
+#define ACTIVE_MOVE RGB(45, 77, 111)
 
 static const struct {
     const char *en, *ru;
@@ -25,34 +27,43 @@ static const char *speed(int minutes, int increment) {
         return TR("Blitz", "Блиц");
     return seconds < 1500 ? TR("Rapid", "Рапид") : TR("Classical", "Классика");
 }
+static Icon physical_button(Icon symbol) {
+    if (ui.circle_confirm && (symbol == CROSS || symbol == CIRCLE))
+        return symbol == CROSS ? CIRCLE : CROSS;
+    return symbol;
+}
 static int button(int x, int y, Icon symbol, const char *label) {
-    uint32_t color = symbol == CROSS      ? RGB(143, 196, 252)
-                     : symbol == CIRCLE   ? RED
-                     : symbol == SQUARE   ? RGB(239, 167, 209)
-                     : symbol == TRIANGLE ? GREEN
-                                          : MUTED;
-    icon(x, y, symbol, color);
+    icon(x, y, physical_button(symbol), FG);
     text(x + 21, y - 1, BODY, FG, label);
-    return x + 21 + width(BODY, label) + 16;
+    return x + 21 + width(BODY, label) + 18;
 }
 static void keycap(int x, int y, const char *key, const char *label) {
     int w = width(SMALL, key) + 8;
     box(x, y, w, 16, LINE);
     text(x + 4, y + 1, SMALL, FG, key);
-    text(x + w + 6, y - 1, BODY, MUTED, label);
+    text(x + w + 6, y - 1, BODY, FG, label);
 }
 static void footer(int x) {
-    rect(x, 239, 480 - x, 1, LINE);
-    rect(x, 240, 480 - x, 32, BG);
+    shade(x, 239, 480 - x, 1, FG, 84);
+    shade(x, 240, 480 - x, 32, RGB(3, 10, 20), ui.view == CONFIRM ? 225 : 125);
+}
+static void backdrop(void) {
+    wallpaper();
+    shade(0, 0, 480, 272, RGB(6, 14, 27), 135);
 }
 static void heading(const char *title) {
-    rect(0, 0, 480, 272, BG);
-    text(17, 7, TITLE, FG, title);
-    rect(0, 37, 480, 1, LINE);
+    backdrop();
+    shade(0, 0, 480, 37, BG, 115);
+    text(18, 8, TITLE, FG, title);
+    shade(0, 37, 480, 1, FG, 108);
 }
 static void focus_row(int x, int y, int w, int h) {
-    rect(x, y, w, h, FOCUS);
-    rect(x, y, 3, h, ORANGE);
+    for (int i = 0; i < h; ++i)
+        shade(x, y + i, w, 1, FG, i == 0 || i == h - 1 ? 144 : 32 + (h - i) * 42 / h);
+}
+static void shadow(int x, int y, Font font, uint32_t color, const char *s) {
+    text(x + 1, y + 1, font, RGB(12, 38, 72), s);
+    text(x, y, font, color, s);
 }
 static int rate_limit(const AppState *s) {
     int delta = (int)(s->cooldown_until - ui.now);
@@ -83,67 +94,194 @@ int menu_items(const AppState *s, MenuItem *items) {
                                  : (MenuItem){RESIGN, FLAG, TR("Resign", "Сдаться")};
             }
         }
-    } else if (s->connected) {
-        items[n++] = (MenuItem){NEW_GAME, ONLINE, TR("Quick pairing", "Найти соперника")};
-        items[n++] = (MenuItem){PLAY_AI, COMPUTER, TR("Play the computer", "С компьютером")};
-        items[n++] = games;
-        items[n++] = local;
-    } else {
-        MenuItem connect = {CONNECT, ONLINE, TR("Sign in to Lichess", "Войти в Lichess")};
-        items[n++] = access_token[0] ? connect : local;
-        items[n++] = access_token[0] ? local : connect;
-    }
-    items[n++] = (MenuItem){CONFIGURE, SETTINGS, TR("Settings", "Настройки")};
-    items[n++] = (MenuItem){GUIDE, HELP, TR("Controls", "Управление")};
-    items[n++] = (MenuItem){QUIT, EXIT, TR("Exit to XMB", "Выйти из игры")};
-    return n;
-}
-static void menu(const AppState *s) {
-    int home = ui.view == HOME, guest = home && !s->connected;
-    if (guest) {
-        knight(288, 7);
-        text(330, 7, DISPLAY, FG, "lichess");
-        text(334 + width(DISPLAY, "lichess"), 19, ITEM, DIM, "PSP");
-    } else if (home) {
-        icon(285, 13, WIFI, GREEN);
-        fit(309, 11, 162, ITEM, FG, s->account);
-    } else if (!ui.local && s->pos.valid && s->pos.initial_ms > 0) {
-        game_clocks(s, 5);
-    } else {
-        text(285, 8, TITLE, FG, TR("Game menu", "Меню партии"));
+        items[n++] = (MenuItem){CONFIGURE, SETTINGS, TR("Settings", "Настройки")};
+        items[n++] = (MenuItem){GUIDE, HELP, TR("Controls", "Управление")};
+        items[n++] = (MenuItem){QUIT, EXIT, TR("Exit to XMB", "Выйти из игры")};
+        return n;
     }
 
+    MenuItem connect = {CONNECT, ONLINE, TR("Sign in to Lichess", "Войти в Lichess")};
+    switch (ui.tab) {
+    case TAB_SETTINGS:
+        items[n++] = (MenuItem){CONFIGURE, SETTINGS, TR("Game settings", "Настройки игры")};
+        items[n++] = (MenuItem){CHANGE_LANGUAGE, LANGUAGE, TR("Language", "Язык")};
+        break;
+    case TAB_GAME:
+        if (s->connected) {
+            items[n++] = (MenuItem){NEW_GAME, CLOCK, TR("Quick pairing", "Найти соперника")};
+            items[n++] = (MenuItem){PLAY_AI, COMPUTER, TR("Play the computer", "С компьютером")};
+            items[n++] = games;
+            items[n++] = local;
+        } else {
+            items[n++] = access_token[0] ? connect : local;
+            items[n++] = access_token[0] ? local : connect;
+        }
+        break;
+    case TAB_NETWORK:
+        items[n++] = s->connected ? games : connect;
+        items[n++] = (MenuItem){CHECK_NETWORK, WIFI, TR("Test connection", "Проверить сеть")};
+        items[n++] =
+            access_token[0]
+                ? (MenuItem){SIGN_OUT, EXIT, TR("Sign out", "Выйти из аккаунта")}
+                : (MenuItem){FILE_LOGIN, DOCUMENT, TR("Sign in with a file", "Вход через файл")};
+        break;
+    case TAB_HELP:
+        items[n++] = (MenuItem){GUIDE, HELP, TR("Controls", "Управление")};
+        items[n++] = (MenuItem){INFO, DETAILS, TR("About Lichess PSP", "Об игре")};
+        break;
+    }
+    return n;
+}
+static const char *caption(Action action) {
+    switch (action) {
+    case START_LOCAL:
+        return TR("Play offline on one PSP", "Играйте вдвоём без интернета");
+    case CONNECT:
+        return access_token[0]
+                   ? TR("Use your saved login", "Использовать сохранённый вход")
+                   : TR("Scan a QR code with your phone", "Войдите по QR-коду с телефона");
+    case NEW_GAME:
+        return TR("Find a player on Lichess", "Игра с соперником на Lichess");
+    case PLAY_AI:
+        return TR("Choose a level from 1 to 8", "Выберите уровень от 1 до 8");
+    case LIST:
+        return TR("Resume a game in progress", "Вернитесь к текущей партии");
+    case CONFIGURE:
+        return TR("Board, move markers, sound and Wi-Fi", "Доска, подсказки, звук и Wi-Fi");
+    case CHANGE_LANGUAGE:
+        return TR("English", "Русский");
+    case CHECK_NETWORK:
+        return TR("Check Wi-Fi and access to Lichess", "Проверить Wi-Fi и доступ к Lichess");
+    case FILE_LOGIN:
+        return TR("Set up a personal token", "Настроить вход по токену");
+    case SIGN_OUT:
+        return TR("End this session on your PSP", "Завершить сеанс на этой PSP");
+    case GUIDE:
+        return TR("Learn the buttons and shortcuts", "Кнопки и быстрые действия");
+    case INFO:
+        return TR("Version and downloads", "Версия и загрузки");
+    default:
+        return "";
+    }
+}
+static void system_bar(const AppState *s) {
+    ScePspDateTime time;
+    int right_edge = 464;
+    int battery = scePowerGetBatteryLifePercent();
+    if (battery >= 0 && battery <= 100) {
+        int x = right_edge - 22;
+        rect(x, 13, 20, 1, FG);
+        rect(x, 22, 20, 1, FG);
+        rect(x, 14, 1, 8, FG);
+        rect(x + 19, 14, 1, 8, FG);
+        rect(x + 20, 16, 2, 4, FG);
+        for (int i = 0; i < 3 && i * 100 < battery * 3; ++i)
+            rect(x + 2 + 6 * i, 15, 4, 6, battery <= 15 ? RED : FG);
+        right_edge = x - 10;
+    }
+    if (!sceRtcGetCurrentClockLocalTime(&time)) {
+        char label[16];
+        if (ui.twelve_hour)
+            snprintf(label, sizeof(label), "%d:%02d %s", (time.hour + 11) % 12 + 1, time.minute,
+                     time.hour >= 12 ? "PM" : "AM");
+        else
+            snprintf(label, sizeof(label), "%02u:%02u", (unsigned)time.hour, (unsigned)time.minute);
+        right_edge -= width(BODY, label);
+        shadow(right_edge, 9, BODY, FG, label);
+        right_edge -= 18;
+    }
+    if (s->connected) {
+        int x = right_edge - width(BODY, s->account);
+        if (x < 132)
+            x = 132;
+        icon(x - 22, 10, WIFI, FG);
+        fit(x, 9, right_edge - x, BODY, FG, s->account);
+    }
+    shadow(16, 8, ITEM, FG, "Lichess PSP");
+}
+static void home_menu(const AppState *s) {
+    static const char *const titles[][2] = {
+        {"Settings", "Настройки"}, {"Game", "Игра"}, {"Network", "Сеть"}, {"Help", "Справка"}};
+    wallpaper();
+    system_bar(s);
+    const int axis = 126, spacing = 86;
+    unsigned elapsed = ui.now - ui.menu_at;
+    int rest = elapsed < 145 ? (145 - (int)elapsed) * (145 - (int)elapsed) * 256 / (145 * 145) : 0;
+    int shift = ui.tab_step * rest;
+    for (int y = -38; y <= 38; ++y)
+        for (int x = -38; x <= 38; ++x) {
+            int light = 38 * 38 - x * x - y * y;
+            if (light > 0)
+                blend(axis + x, 57 + y, RGB(169, 220, 255), light * light / 26000);
+        }
+    for (int col = -2; col <= 3; ++col) {
+        int pos = 256 * col + shift;
+        if (pos <= -512 || pos >= 768)
+            continue;
+        int fade = pos < -256 ? pos + 512 : pos > 512 ? 768 - pos : 256;
+        int weight = 256 - (pos < 0 ? -pos : pos);
+        if (weight < 0)
+            weight = 0;
+        int id = (ui.tab + col + TAB_COUNT) % TAB_COUNT;
+        category(axis + pos * spacing / 256, 57, id, 32 + 16 * weight / 256,
+                 (150 + 105 * weight / 256) * fade / 256);
+    }
+    const char *title = titles[ui.tab][russian];
+    shadow(axis - width(BODY, title) / 2, 80, BODY, FG, title);
     MenuItem items[8];
     int count = menu_items(s, items);
-    int top = guest ? 52 : 40;
+    int line = count > 3 ? 29 : 36;
+    int y = count > 3 ? 99 : 106;
+    for (int i = 0; i < count; ++i) {
+        int focus = i == ui.index;
+        int weight = focus ? 256 : 0;
+        if (ui.row_step) {
+            if (focus)
+                weight -= rest;
+            else if (i == ui.index - ui.row_step)
+                weight = rest;
+        }
+        int h = line + 19 * weight / 256;
+        int dx = ui.tab_step * rest / 14;
+        int cy = y + h / 2;
+        menu_icon(axis + dx, cy, items[i].icon, 22 + 10 * weight / 256, 170 + 85 * weight / 256);
+        shadow(axis + 32 + dx, cy - (focus ? 22 : 11), focus ? TITLE : ITEM,
+               focus ? FG : RGB(218, 231, 247), items[i].label);
+        if (focus && weight >= 128)
+            shadow(axis + 33 + dx, cy + 6, BODY, FG, caption(items[i].action));
+        y += h;
+    }
+    footer(0);
+    int x = button(17, 248, ARROWS, TR("Category", "Раздел"));
+    x = button(x, 248, CROSS, TR("Enter", "Выбрать"));
+    button(x, 248, CIRCLE, ui.tab == TAB_GAME ? TR("Exit", "Выход") : TR("Back", "Назад"));
+    keycap(460 - width(BODY, TR("Русский", "English")) - width(SMALL, "SELECT") - 14, 248, "SELECT",
+           TR("Русский", "English"));
+}
+static void pause_menu(const AppState *s) {
+    if (!ui.local && s->pos.valid && s->pos.initial_ms > 0)
+        game_clocks(s, 5);
+    else
+        text(285, 8, TITLE, FG, TR("Game menu", "Меню партии"));
+    MenuItem items[8];
+    int count = menu_items(s, items);
+    int top = 42;
     for (int i = 0; i < count; ++i) {
         MenuItem item = items[i];
-        int focus = i == ui.index, primary = guest && i < 2;
-        int height = primary ? 46 : count == 7 ? 27 : 29;
+        int focus = i == ui.index;
         if (item.action == CONFIGURE) {
             rect(285, top + 2, 182, 1, LINE);
             top += 5;
         }
         if (focus)
-            focus_row(SIDE_X, top, 208, height);
-        int y = top + (height - 18) / 2;
-        icon(285, y + 1, item.icon, focus ? ORANGE : MUTED);
-        text(310, primary ? top + 5 : y - 1, ITEM, focus || primary ? FG : MUTED, item.label);
-        if (primary)
-            text(310, top + 25, SMALL, focus ? FG : MUTED,
-                 item.action == START_LOCAL ? TR("One PSP, no clock", "Без часов и интернета")
-                 : access_token[0]          ? TR("Online games and AI", "С людьми или с ИИ")
-                                            : TR("Scan with your phone", "По QR-коду с телефона"));
-        if (focus)
-            icon(460, y + 1, NEXT, ORANGE);
-        top += height;
+            focus_row(SIDE_X, top, 208, 27);
+        icon(285, top + 6, item.icon, focus ? FG : MUTED);
+        text(310, top + 3, ITEM, focus ? FG : MUTED, item.label);
+        top += 27;
     }
     footer(SIDE_X);
-    button(283, 248, CROSS, TR("Select", "Выбрать"));
-    if (home)
-        keycap(373, 248, "SELECT", TR("Русский", "English"));
-    else
-        button(386, 248, CIRCLE, TR("Back", "Назад"));
+    int x = button(283, 248, CROSS, TR("Enter", "Выбрать"));
+    button(x, 248, CIRCLE, TR("Back", "Назад"));
 }
 static void qr_code(const uint8_t *qr, int cx, int cy, int max_size) {
     int size = qrcodegen_getSize(qr);
@@ -171,7 +309,7 @@ static void setup(void) {
     for (int i = 0; i < 3; ++i) {
         char number[3] = {(char)('1' + i), '.', 0};
         int y = 52 + i * 58;
-        text(186, y, ITEM, ORANGE, number);
+        text(186, y, ITEM, GOLD, number);
         wrap(207, y + 1, 257, 3, FG, steps[i]);
     }
     center(92, 209, SMALL, MUTED, "lichess.org/account/oauth/token");
@@ -196,7 +334,7 @@ static void controls(void) {
     for (int i = 0; i < 8; ++i) {
         int y = 43 + i * 20;
         if (i > 0 && i < 5)
-            icon(47, y, CROSS + i - 1, FG);
+            icon(47, y, physical_button(CROSS + i - 1), FG);
         else
             center(56, y, BODY, FG, keys[i ? i - 4 : 0]);
         text(111, y, BODY, MUTED, actions[i]);
@@ -210,9 +348,14 @@ static void controls(void) {
 }
 
 static void choice(int x, int y, int w, int h, int picked, int focus) {
-    rect(x, y, w, h, picked ? (focus ? FOCUS : ACTIVE_MOVE) : PANEL);
-    if (picked)
-        rect(x, y + h - 3, w, 3, focus ? ORANGE : BLUE);
+    if (!picked)
+        return;
+    if (focus)
+        focus_row(x, y, w, h);
+    else {
+        shade(x, y, w, h, BLUE, 30);
+        shade(x + 5, y + h - 2, w - 10, 1, BLUE, 175);
+    }
 }
 static void options(void) {
     const GameOptions *o = &ui.options;
@@ -228,16 +371,17 @@ static void options(void) {
         snprintf(info, sizeof(info), TR("%d minutes, no increment", "%d минут без добавления"),
                  clock->minutes);
     right(462, 13, BODY, MUTED, info);
+    shade(0, 49, 480, 63, BG, 98);
     for (int i = 0; i < CLOCK_PRESET_COUNT; ++i) {
         const ClockPreset *preset = &clock_presets[i];
-        int x = 16 + 114 * i;
-        choice(x, 47, 106, 65, o->clock == i, ui.index == CLOCK_TYPE);
+        int x = 14 + 114 * i;
+        choice(x, 49, 110, 63, o->clock == i, ui.index == CLOCK_TYPE);
         snprintf(info, sizeof(info), "%d + %d", preset->minutes, preset->increment);
-        center(x + 53, 53, TITLE, o->clock == i ? FG : MUTED, info);
-        center(x + 53, 81, BODY, o->clock == i ? FG : DIM,
+        center(x + 55, 55, TITLE, o->clock == i ? FG : MUTED, info);
+        center(x + 55, 82, BODY, o->clock == i ? FG : DIM,
                speed(preset->minutes, preset->increment));
     }
-    text(17, 133, ITEM, ui.index == STRENGTH ? ORANGE : MUTED,
+    text(18, 137, ITEM, ui.index == STRENGTH ? FG : MUTED,
          ai ? TR("Level", "Уровень") : TR("Mode", "Режим"));
     for (int i = 0; i < (ai ? 8 : 2); ++i) {
         int step = ai ? 45 : 180;
@@ -247,175 +391,185 @@ static void options(void) {
         const char *label = ai  ? level
                             : i ? TR("Rated", "Рейтинговая")
                                 : TR("Casual", "Без рейтинга");
-        choice(x, 123, step - 5, 40, selected, ui.index == STRENGTH);
-        center(x + (step - 5) / 2, 132, ITEM, selected ? FG : MUTED, label);
+        choice(x, 127, step - 5, 39, selected, ui.index == STRENGTH);
+        center(x + (step - 5) / 2, 136, ITEM, selected ? FG : MUTED, label);
     }
-    text(17, 188, ITEM, ui.index == SIDE ? ORANGE : MUTED, TR("Color", "Цвет"));
+    shade(17, 173, 446, 1, FG, 49);
+    text(18, 192, ITEM, ui.index == SIDE ? FG : MUTED, TR("Color", "Цвет"));
     for (int i = 0; i < 3; ++i) {
         int x = 109 + i * 120;
-        choice(x, 175, 115, 44, o->color == i, ui.index == SIDE);
+        choice(x, 181, 115, 42, o->color == i, ui.index == SIDE);
         int left = x + (115 - width(ITEM, side_name(i)) - 22) / 2;
         if (!i)
-            icon(left, 188, SHUFFLE, MUTED);
+            icon(left, 194, SHUFFLE, MUTED);
         else
-            small_piece(left, 188, i == 1 ? 'K' : 'k');
-        text(left + 22, 186, ITEM, o->color == i ? FG : MUTED, side_name(i));
+            small_piece(left, 194, i == 1 ? 'K' : 'k');
+        text(left + 22, 192, ITEM, o->color == i ? FG : MUTED, side_name(i));
     }
     footer(0);
-    int x = button(17, 248, ARROWS, TR("Change", "Изменить"));
+    int x = button(18, 248, ARROWS, TR("Change", "Изменить"));
     x = button(x, 248, CROSS, TR("Continue", "Далее"));
     button(x, 248, CIRCLE, TR("Back", "Назад"));
 }
 static void settings(const AppState *s) {
-    const char *items[] = {TR("Board", "Доска"),
-                           TR("Show legal moves", "Возможные ходы"),
-                           TR("Auto-flip (local)", "Автоповорот вдвоём"),
-                           TR("Sound", "Звук"),
-                           TR("Wi-Fi profile", "Профиль Wi-Fi"),
-                           TR("Test connection", "Проверить сеть"),
-                           access_token[0] ? TR("Sign out", "Выйти из аккаунта")
-                                           : TR("Sign in with a file", "Вход через файл")};
+    const char *items[] = {TR("Board", "Доска"), TR("Show legal moves", "Возможные ходы"),
+                           TR("Auto-flip (local)", "Автоповорот вдвоём"), TR("Sound", "Звук"),
+                           TR("Wi-Fi profile", "Профиль Wi-Fi")};
     int playing = s->pos.valid && !s->pos.ended;
-    text(284, 8, TITLE, FG, TR("Settings", "Настройки"));
-    for (int i = 0; i < (playing ? PROFILE : ACCOUNT + 1); ++i) {
-        int y = 39 + 27 * i, focus = i == ui.index;
+    text(284, 10, TITLE, FG, TR("Settings", "Настройки"));
+    rect(282, 41, 188, 1, LINE);
+    for (int i = 0; i < (playing ? PROFILE : PROFILE + 1); ++i) {
+        int y = 50 + 33 * i, focus = i == ui.index;
         if (focus)
-            focus_row(SIDE_X, y, 208, 27);
-        text(283, y + 6, BODY, focus ? FG : MUTED, items[i]);
-        if (i == THEME) {
-            right(470, y + 6, BODY, focus ? ORANGE : FG,
-                  TR(themes[ui.theme].en, themes[ui.theme].ru));
-        } else if (i == ACCOUNT)
-            icon(454, y + 6, access_token[0] ? EXIT : NEXT, focus ? ORANGE : MUTED);
-        else if (i == TEST)
-            icon(454, y + 7, WIFI, focus ? ORANGE : MUTED);
-        else if (i == PROFILE) {
-            char profile[12];
-            snprintf(profile, sizeof(profile), "%d", wifi_profile);
-            right(470, y + 6, BODY, focus ? ORANGE : FG, profile);
-        } else {
-            int on = i == TARGETS ? ui.show_targets : i == AUTO_FLIP ? ui.auto_flip : ui.sound;
-            box(439, y + 8, 30, 14, on ? RGB(93, 141, 38) : LINE);
-            box(on ? 456 : 441, y + 10, 11, 10, FG);
-        }
+            focus_row(SIDE_X, y, 208, 32);
+        text(282, y + 7, BODY, focus ? FG : MUTED, items[i]);
+        char profile[12];
+        snprintf(profile, sizeof(profile), "%d", wifi_profile);
+        int on = i == TARGETS ? ui.show_targets : i == AUTO_FLIP ? ui.auto_flip : ui.sound;
+        const char *value = i == THEME     ? TR(themes[ui.theme].en, themes[ui.theme].ru)
+                            : i == PROFILE ? profile
+                            : on           ? TR("On", "Вкл.")
+                                           : TR("Off", "Выкл.");
+        right(469, y + 7, BODY, focus ? FG : BLUE, value);
     }
     if (playing && !ui.local && s->pos.initial_ms > 0)
-        game_clocks(s, 173);
+        game_clocks(s, 191);
     footer(SIDE_X);
-    int x = ui.index >= TEST ? button(282, 248, CROSS, TR("Select", "Выбрать"))
-                             : button(282, 248, ARROWS, TR("Change", "Изменить"));
+    int x = button(282, 248, ARROWS, TR("Change", "Изменить"));
     button(x, 248, CIRCLE, TR("Back", "Назад"));
 }
-
-static void confirm_new(void) {
-    const GameOptions *o = &ui.options;
-    int ai = o->opponent == OPPONENT_AI;
-    const ClockPreset *clock = &clock_presets[o->clock];
-    char info[112];
-    if (ai)
-        snprintf(info, sizeof(info),
-                 TR("Play the computer at level %d?", "Сыграть с компьютером на уровне %d?"),
-                 o->level);
-    else
-        strcpy(info, TR("Start looking for an opponent?", "Начать поиск соперника?"));
-    center(240, 30, TITLE, FG, info);
-    snprintf(info, sizeof(info), "%s   %s   •   %s", clock->label,
-             speed(clock->minutes, clock->increment),
-             !ai && o->rated ? TR("Rated", "Рейтинговая") : TR("Casual", "Без рейтинга"));
-    center(240, 82, TITLE, FG, info);
-    snprintf(info, sizeof(info), TR("Your color  •  %s", "Ваш цвет  •  %s"), side_name(o->color));
-    center(240, 116, ITEM, MUTED, info);
-    if (!ai)
-        center(240, 165, BODY, o->rated ? ORANGE : MUTED,
-               o->rated
-                   ? TR("This game will affect your rating.", "Эта партия повлияет на ваш рейтинг.")
-                   : TR("Press Circle to cancel the search.",
-                        "Во время поиска нажмите круг для отмены."));
+static void about(void) {
+    heading(TR("About Lichess PSP", "Об игре"));
+    uint8_t temp[qrcodegen_BUFFER_LEN_FOR_VERSION(3)], code[sizeof(temp)];
+    if (qrcodegen_encodeText("https://github.com/Vaneshik/lichess-psp", temp, code,
+                             qrcodegen_Ecc_MEDIUM, 1, 3, qrcodegen_Mask_AUTO, true))
+        qr_code(code, 101, 138, 148);
+    text(199, 61, TITLE, FG, "Lichess PSP  " APP_VERSION);
+    wrap(200, 100, 258, 3, MUTED,
+         TR("An unofficial chess client for PSP. Play on one console or online at lichess.org.",
+            "Неофициальный клиент Lichess для PSP. Играйте вдвоём или по сети на lichess.org."));
+    wrap(200, 169, 252, 3, FG,
+         TR("Scan for downloads, instructions and source code.",
+            "По QR-коду доступны сборки, инструкции и исходный код."));
     footer(0);
-    int x =
-        button(17, 248, CROSS, ai ? TR("Play", "Играть") : TR("Find opponent", "Найти соперника"));
-    button(x, 248, CIRCLE, TR("Edit", "Изменить"));
+    button(17, 248, CIRCLE, TR("Back", "Назад"));
+}
+
+static void dialog(int top, int bottom) {
+    shade(0, top, 480, bottom - top, RGB(12, 18, 28), 222);
+    shade(0, top, 480, 1, FG, 190);
+    shade(0, bottom - 1, 480, 1, FG, 190);
 }
 static void confirmation(const AppState *s) {
-    if (ui.confirm == NEW_GAME) {
-        confirm_new();
-        return;
-    }
-    if (!ui.local && s->pos.valid && !s->pos.ended && s->pos.initial_ms > 0)
-        game_clocks(s, 4);
-    const char *title, *description, *accept;
+    int active = !ui.local && s->pos.valid && !s->pos.ended;
+    if (ui.confirm == NEW_GAME || !s->pos.valid || s->pos.ended)
+        wallpaper();
+    shade(0, 0, 480, 272, BG, 104);
+    if (active && s->pos.initial_ms > 0)
+        game_clocks(s, 8);
+
+    char title_buf[128], details[160];
+    const char *title, *description;
+    int alternative = ui.confirm == RESPOND || ui.confirm == CLAIM;
+    int rated = 0;
     switch (ui.confirm) {
+    case NEW_GAME: {
+        const GameOptions *o = &ui.options;
+        int ai = o->opponent == OPPONENT_AI;
+        rated = !ai && o->rated;
+        const ClockPreset *clock = &clock_presets[o->clock];
+        if (ai)
+            snprintf(title_buf, sizeof(title_buf),
+                     TR("Play the computer at level %d?", "Сыграть с компьютером на уровне %d?"),
+                     o->level);
+        else
+            strcpy(title_buf, TR("Find an opponent?", "Начать поиск соперника?"));
+        title = title_buf;
+        snprintf(details, sizeof(details), "%s  %s   •   %s   •   %s", clock->label,
+                 speed(clock->minutes, clock->increment),
+                 rated ? TR("Rated", "Рейтинговая") : TR("Casual", "Без рейтинга"),
+                 side_name(o->color));
+        description = details;
+        break;
+    }
     case SIGN_OUT:
-        title = TR("Sign out?", "Выйти из аккаунта?");
-        description =
-            s->saved_login
-                ? TR("Remove the saved login from this PSP. Your Lichess account stays active.",
-                     "Сохранённый вход на этой PSP будет удалён. Аккаунт Lichess останется.")
-                : TR("End this session. Your config.ini will stay unchanged.",
-                     "Сеанс завершится. Файл config.ini останется без изменений.");
-        accept = TR("Sign out", "Выйти");
+        title = TR("Sign out of Lichess?", "Выйти из аккаунта Lichess?");
+        description = s->saved_login ? TR("This removes your saved login from the PSP.",
+                                          "Сохранённый вход на этой PSP будет удалён.")
+                                     : TR("Your config.ini will stay unchanged.",
+                                          "Файл config.ini останется без изменений.");
         break;
     case OFFER:
         title = TR("Offer a draw?", "Предложить ничью?");
-        description = TR("If your opponent agrees, the game ends in a draw.",
+        description = TR("If accepted, the game ends in a draw.",
                          "Если соперник согласится, партия закончится вничью.");
-        accept = TR("Offer draw", "Предложить");
         break;
     case RESPOND:
-        title = TR("Draw offer", "Ничья?");
-        description = TR("Your opponent offers a draw. Accept to end the game.",
-                         "Соперник предлагает ничью. Если принять, партия завершится.");
-        accept = TR("Accept", "Принять");
+        title = TR("Your opponent offers a draw.", "Соперник предлагает ничью.");
+        description = TR("Accept to end the game or decline to keep playing.",
+                         "Примите ничью или отклоните её и продолжайте игру.");
         break;
     case CLAIM:
-        title = TR("Opponent left", "Соперник вышел");
+        title = TR("Your opponent has left.", "Соперник вышел из игры.");
         description = TR("You can claim a win or a draw, or keep waiting.",
                          "Можно заявить победу или ничью либо дождаться соперника.");
-        accept = TR("Claim a win", "Победа");
         break;
     case ABORT:
-        title = TR("Abort game?", "Отменить партию?");
+        title = TR("Abort this game?", "Отменить партию?");
         description =
             TR("The game will end without a result.", "Партия завершится без результата.");
-        accept = TR("Abort", "Отменить партию");
         break;
     case RESIGN:
-        title = TR("Resign?", "Сдаться?");
-        description = TR("Your opponent will win this game.", "Победа достанется сопернику.");
-        accept = TR("Resign", "Сдаться");
+        title = TR("Resign this game?", "Сдаться?");
+        description = TR("Your opponent will win.", "Победа достанется сопернику.");
         break;
     case END_LOCAL:
-        title = TR("Leave game?", "Выйти из партии?");
-        description = TR("This position will be lost when you return to the menu.",
-                         "После выхода в меню позиция не сохранится.");
-        accept = TR("Leave game", "Выйти");
+        title = TR("Return to the main menu?", "Вернуться в главное меню?");
+        description = TR("The current game will be lost.", "Текущая партия не сохранится.");
         break;
     case RESTART:
-        title = TR("Start over?", "Начать заново?");
+        title = TR("Start a new game?", "Начать новую партию?");
         description = TR("The current game will be lost.", "Текущая партия не сохранится.");
-        accept = TR("Start over", "Новая партия");
         break;
     default:
-        title = TR("Exit to XMB?", "Выйти в меню PSP?");
+        title = TR("Exit Lichess PSP?", "Выйти из Lichess PSP?");
         description = ui.local ? TR("Your local game will be lost.", "Партия не сохранится.")
-                      : s->pos.valid && !s->pos.ended
-                          ? TR("Your online game will continue and the clock will keep running.",
-                               "Партия на Lichess продолжится. Часы не остановятся.")
-                          : TR("Close Lichess PSP.", "Закрыть Lichess PSP.");
-        accept = TR("Exit", "Выйти");
+                      : active ? TR("Your game and clock will continue on Lichess.",
+                                    "Партия на Lichess продолжится. Часы не остановятся.")
+                               : TR("Return to the PSP home menu.", "Вернуться в меню PSP.");
         break;
     }
-    text(284, 40, TITLE, FG, title);
-    wrap(285, 83, 183, 5, MUTED, description);
-    int extra = ui.confirm == RESPOND || ui.confirm == CLAIM;
-    button(285, extra ? 176 : 206, CROSS, accept);
-    if (extra)
-        button(285, 206, SQUARE,
-               ui.confirm == RESPOND ? TR("Decline", "Отклонить") : TR("Claim a draw", "Ничья"));
-    footer(SIDE_X);
-    button(285, 248, CIRCLE, extra ? TR("Later", "Позже") : TR("Back", "Назад"));
+    dialog(49, 210);
+    center(240, 67, TITLE, FG, title);
+    center(240, 105, ITEM, MUTED, description);
+    if (rated)
+        center(240, 132, BODY, GOLD,
+               TR("This game will affect your rating.", "Эта партия повлияет на ваш рейтинг."));
+    if (alternative) {
+        button(114, 161, CROSS,
+               ui.confirm == RESPOND ? TR("Accept", "Принять") : TR("Claim win", "Победа"));
+        button(264, 161, SQUARE,
+               ui.confirm == RESPOND ? TR("Decline", "Отклонить") : TR("Claim draw", "Ничья"));
+    } else {
+        int y = rated ? 160 : 147;
+        for (int i = 0; i < 2; ++i) {
+            if (i == ui.index)
+                focus_row(137 + i * 112, y, 94, 30);
+            center(184 + i * 112, y + 5, ITEM, i == ui.index ? FG : MUTED,
+                   i == 0 ? TR("Yes", "Да") : TR("No", "Нет"));
+        }
+    }
+    footer(0);
+    if (alternative)
+        button(17, 248, CIRCLE, TR("Later", "Позже"));
+    else {
+        int x = button(17, 248, ARROWS, TR("Select", "Выбрать"));
+        x = button(x, 248, CROSS, TR("Enter", "Принять"));
+        button(x, 248, CIRCLE, TR("Back", "Назад"));
+    }
 }
 static void phone_sign_in(const LoginPrompt *login) {
+    backdrop();
     qr_code(login->qr, 121, 119, 225);
     text(249, 12, TITLE, FG, TR("Sign in to Lichess", "Вход в Lichess"));
     wrap(250, 50, 215, 3, FG,
@@ -475,7 +629,7 @@ static void network_status(const AppState *s) {
         if (rate_limit(s)) {
             snprintf(buf, sizeof(buf), TR("Try again in %d s", "Можно повторить через %d с"),
                      rate_limit(s));
-            text(26, 191, ITEM, ORANGE, buf);
+            text(26, 191, ITEM, GOLD, buf);
         }
         footer(0);
         int x = 17;
@@ -515,11 +669,13 @@ static void network_status(const AppState *s) {
     }
     unsigned int elapsed = (ui.now - ui.started) / 1000;
     snprintf(buf, sizeof(buf), "%02u:%02u", elapsed / 60, elapsed % 60);
-    center(240, 35, TITLE, FG, title);
-    center(240, 73, DISPLAY, FG, buf);
-    rect(132, 120, 216, 3, LINE);
+    wallpaper();
+    dialog(42, 221);
+    center(240, 58, TITLE, FG, title);
+    center(240, 89, DISPLAY, FG, buf);
+    rect(132, 131, 216, 3, LINE);
     int offset = (ui.now / 6) % 320;
-    rect(132 + (offset <= 160 ? offset : 320 - offset), 120, 56, 3, ORANGE);
+    rect(132 + (offset <= 160 ? offset : 320 - offset), 131, 56, 3, BLUE);
     if (search) {
         snprintf(buf, sizeof(buf), "%s   •   %s   •   %s", clock_presets[ui.options.clock].label,
                  ui.options.rated ? TR("Rated", "Рейтинговая") : TR("Casual", "Без рейтинга"),
@@ -925,13 +1081,13 @@ static void game(const AppState *s) {
     if (!ui.local && !s->live && !message[0])
         message = TR("Reconnecting…", "Восстанавливаем соединение…");
     if (*message)
-        wrap(283, top + 29, 186, rows, ORANGE, message);
+        wrap(283, top + 29, 186, rows, GOLD, message);
     else if (p->expiration_ms > 0) {
         unsigned int age = ui.now - s->clock_at;
         unsigned int max = p->expiration_ms;
         snprintf(buf, sizeof(buf), TR("First move in %u s", "На первый ход %u с"),
                  age < max ? (max - age + 999) / 1000 : 0);
-        center(MID_X, top + 38, ITEM, ORANGE, buf);
+        center(MID_X, top + 38, ITEM, GOLD, buf);
     } else if (p->ply && p->ply <= REVIEW_PLIES) {
         move_table(p, p->ply, top + 23, rows);
     } else if (p->ply) {
@@ -952,13 +1108,13 @@ static void game(const AppState *s) {
     int reply = 0;
     if (!ui.local && !s->live) {
         status = TR("Reconnecting…", "Подключение…");
-        color = ORANGE;
+        color = GOLD;
     } else if (!ui.local && (s->busy || s->pending)) {
         status = TR("Waiting for Lichess…", "Ждём ответ Lichess…");
         color = MUTED;
     } else if (event && p->draw_offer && p->draw_offer != s->current.color) {
         status = TR("Draw offered", "Предложена ничья");
-        color = ORANGE;
+        color = GOLD;
         reply = 1;
     } else if (ui.selected >= 0) {
         snprintf(buf, sizeof(buf), "%c%d  –  %c%d", 'a' + ui.selected % 8, 1 + ui.selected / 8,
@@ -970,7 +1126,7 @@ static void game(const AppState *s) {
         color = FG;
     } else if (event && p->opponent_gone) {
         status = TR("Opponent left", "Соперник вышел");
-        color = ORANGE;
+        color = GOLD;
         if (claim_available(s, ui.now))
             reply = 2;
         else if (p->claim_seconds >= 0) {
@@ -1031,11 +1187,13 @@ void render(const AppState *s) {
     rect(0, 0, 480, 272, BG);
     switch (ui.view) {
     case HOME:
-        board_preview();
-        menu(s);
+        home_menu(s);
         break;
     case SETUP:
         setup();
+        break;
+    case ABOUT:
+        about();
         break;
     case CONTROLS:
         controls();
@@ -1062,12 +1220,8 @@ void render(const AppState *s) {
         settings(s);
         break;
     case CONFIRM:
-        if (ui.confirm != NEW_GAME) {
-            if (s->pos.valid && !s->pos.ended)
-                board(&s->pos, ui.flipped);
-            else
-                board_preview();
-        }
+        if (s->pos.valid && !s->pos.ended)
+            board(&s->pos, ui.flipped);
         confirmation(s);
         break;
     case BOARD:
@@ -1079,7 +1233,7 @@ void render(const AppState *s) {
         }
         board(&s->pos, ui.flipped);
         if (ui.view == PAUSE)
-            menu(s);
+            pause_menu(s);
         else if (ui.view == PROMOTE)
             promote(&s->pos);
         else

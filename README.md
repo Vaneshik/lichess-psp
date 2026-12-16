@@ -23,9 +23,17 @@ test server and fictional players.
 2. Merge its `PSP` folder into the root of your memory card. Check that the
    executable is at `PSP/GAME/LICHESS/EBOOT.PBP`.
 3. Launch **Lichess PSP** from the Game menu on a PSP with custom firmware
-   supporting 6.60 homebrew. Choose **Two players** to start immediately.
-   The interface follows the PSP's language for English and Russian. On the
-   home screen, press **SELECT** to switch languages and save your choice.
+   supporting 6.60 homebrew. Choose **Game → Two players** to start immediately.
+
+The app starts in **English** on every console unless you have saved a language
+choice. Press **SELECT** on the home screen or open **Settings → Language** to
+switch between English and Russian. Your choice is saved on the memory card.
+
+Use Left/Right for categories and Up/Down for items. **Game** starts or resumes
+play. **Network** handles sign-in, connection tests and sign-out. **Settings**
+has a live board preview. **Help** lists controls and the project page.
+The controls below use the Cross-to-confirm layout. If your PSP uses Circle to
+confirm, the controls and button hints swap Cross and Circle automatically.
 
 **Upgrading from 0.6.2** — Keep your existing `config.ini` and replace the
 executable and `cacert.pem`. From 1.0.0, the archive ships only
@@ -35,7 +43,7 @@ token and preferences. Avoid deleting the old folder first.
 ## Play offline
 
 **Two players** starts an untimed game on one PSP. It works without a
-token or Wi-Fi, including on the PSP Street. **Settings → Auto-flip** turns the
+token or Wi-Fi, including on the PSP Street. **Game settings → Auto-flip** turns the
 board toward the next player. Press **START** to restart or end the game.
 
 Local games end automatically on checkmate, stalemate, insufficient material,
@@ -48,7 +56,7 @@ Use a Wi-Fi-capable PSP-1000/2000/3000 or PSP Go with a compatible access point.
 
 1. Connect the PSP and phone to the same trusted private network. Save a
    connection in the PSP's Network Settings, enable WLAN and check the clock.
-2. Select **Sign in to Lichess**. Scan the QR code with your phone within
+2. Select **Network → Sign in to Lichess**. Scan the QR code with your phone within
    three minutes. Sign in on **lichess.org** and check the PSP address and
    the single permission to play games (`board:play`) before approving.
 3. Check your username on the PSP. Press **Cross** to remember it, **Square**
@@ -61,7 +69,7 @@ The PSP uses OAuth with PKCE (S256) to exchange that code directly with
 Lichess over verified HTTPS. Enter your password only on lichess.org.
 
 Remembering an account stores its token in plain text in `login.token`
-beside the EBOOT. Keep the memory card private. **Settings → Sign out**
+beside the EBOOT. Keep the memory card private. **Network → Sign out**
 removes the saved login from the PSP. You can also revoke access in
 [Lichess account security](https://lichess.org/account/security).
 
@@ -102,9 +110,9 @@ opening book, chat or friend-challenge interface.
 
 | Button | Action |
 | --- | --- |
-| D-pad | Move the cursor or navigate menus. Left/Right changes an option. |
+| D-pad | Move the cursor. In menus, Left/Right selects a category or option, and Up/Down selects a row. |
 | Cross | Pick a piece, choose a destination or confirm an action. |
-| Circle | Deselect, go back or cancel a search, sign-in, refresh or network test. |
+| Circle | Deselect, go back or cancel. From the Game category, open the exit prompt. |
 | START | Open or close the game menu. |
 | SELECT | Switch language at home or flip the board in a game. |
 | Square | Refresh current online games or decline a draw in the reply dialog. |
@@ -114,9 +122,12 @@ opening book, chat or friend-challenge interface.
 Move the king two squares to castle. Use Up/Down and Cross to choose a promotion.
 Dots mark legal destinations and shaded corners indicate captures. The checked
 king is highlighted in red. Change the board theme, move markers, local auto-flip
-or sound in **Settings**. Leaving Settings saves these choices in
+or sound in **Settings → Game settings**. Leaving Game settings saves these choices in
 `preferences.ini`. The Wi-Fi profile selector applies to the current session.
 Set `wifi_profile` in `config.ini` to change the startup preference.
+
+Exiting, signing out, restarting, aborting and resigning default to **No**.
+Choose **Yes** with Left/Right and confirm to proceed.
 
 Recent moves appear next to the board in standard algebraic notation. Review is
 available from the result screen for games of up to 1,024 half-moves.
@@ -154,7 +165,7 @@ account sign-in and public pairing still need testing.
 
 ## Troubleshooting
 
-**Settings → Test connection** checks the public `/api/version` endpoint
+**Network → Test connection** checks the public `/api/version` endpoint
 without sending an account token. If QR sign-in times out, check that both
 devices can communicate on the same Wi-Fi network. Press Square on the QR
 screen for the file setup instructions.
