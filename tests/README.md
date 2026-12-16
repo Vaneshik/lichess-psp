@@ -28,8 +28,9 @@ a personal token, and do not distribute a fixture build.
    to keep a seek open, `scenario=rate_limit` to return HTTP 429, or
    `scenario=match` for automatic matching. `/__state` lists requests and forms.
    `scenario=slow` delays current-game responses by 28 seconds to test the request
-   budget and timing logs. With `diagnostics = 1`, check that repeated GETs can
-   use `connects=0` and POSTs use a fresh connection.
+   budget and timing logs. With `diagnostics = 1`, check that GETs and moves can
+   use `connects=0`. Game creation, seeks and other board actions use fresh connections.
+   Restart and check that the previous session remains in `request-timing.old.log`.
    A trusted local CA must be used when accessing these URLs.
 5. Verify that the event stream precedes the seek, a match opens with the correct
    color and Circle closes the seek and reconciles current games. Check the AI
@@ -49,6 +50,8 @@ route clears the recorded requests. Inspect `/__state` after the action.
 | `promotion` | Play a7a8 and select Knight. The move ends in `n`. |
 | `reconnect` | The first stream closes. The board reconnects and becomes playable again. |
 | `lost_move` | Play d2d4. The server applies the move and drops the reply. Verify **one** move POST followed by a fresh game stream with d2d4 on the board. |
+| `applied_400` | Play d2d4. The server applies it but returns HTTP 400. Check for one POST and a fresh stream showing d4, with no rejection message. |
+| `rejected_move` | Play d2d4. The server returns HTTP 400 without applying it. Check for one POST, a fresh stream and a rejection message. Play d2d4 again manually and verify that it succeeds on a fresh connection. |
 | `lost_creation` | Start an AI game. Verify **one** creation POST followed by a current-games lookup and the new game. |
 | `list_error` | A failed refresh displays HTTP 503 and keeps the previous screen available. |
 | `slow_test` | Run the account-free network test, then cancel with Circle. The fixture requires an absent Authorization header on this endpoint. |

@@ -34,7 +34,8 @@ to stop using it.
 
 The connection test enables logs for the current session. Set `diagnostics = 1`
 in `config.ini` to log from startup. Check `request-timing.log` for delays and
-`tls-verify.log` for certificate errors.
+`tls-verify.log` for certificate errors. The previous session’s network,
+timing and certificate logs are kept as `*.old.log`.
 
 ## Build and test
 
@@ -89,6 +90,7 @@ features with a local server.
 Проверка сети включает запись журналов до выхода из игры. Чтобы вести запись
 с запуска, укажите `diagnostics = 1` в `config.ini`. В `request-timing.log`
 видны задержки, а в `tls-verify.log` — ошибки проверки сертификатов.
+Журналы сети, задержек и сертификатов за прошлый сеанс хранятся в `*.old.log`.
 
 ### Сборка и тесты
 
