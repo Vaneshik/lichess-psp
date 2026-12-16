@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="272" viewBox="0 0 480 272">
+  <defs>
+    <linearGradient id="ocean" x1="0" x2=".28" y1="0" y2="1">
+      <stop stop-color="#081838"/><stop offset=".43" stop-color="#10386f"/>
+      <stop offset=".81" stop-color="#175699"/><stop offset="1" stop-color="#102f63"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#519fee" stop-opacity=".85"/><stop offset=".5" stop-color="#3484d7" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#4086ce" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="contrast">
+      <stop stop-color="#031632" stop-opacity=".55"/>
+      <stop offset=".65" stop-color="#081e40" stop-opacity=".27"/>
+      <stop offset="1" stop-color="#0e2547" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flow" x1=".05" y1=".1" x2=".86" y2=".75">
+      <stop stop-color="#b3eefc" stop-opacity=".36"/><stop offset=".44" stop-color="#80dfff" stop-opacity=".08"/>
+      <stop offset=".71" stop-color="#73befa" stop-opacity=".22"/><stop offset="1" stop-color="#bceafa" stop-opacity=".66"/>
+    </linearGradient>
+    <linearGradient id="sheen" x2="1" y2="0">
+      <stop stop-color="#6fcbff" stop-opacity=".1"/><stop offset=".4" stop-color="#c1ecff" stop-opacity=".18"/>
+      <stop offset=".77" stop-color="#d0eeff" stop-opacity=".63"/><stop offset="1" stop-color="#7dc7ff" stop-opacity=".35"/>
+    </linearGradient>
+    <linearGradient id="depth" x2="0" y2="1">
+      <stop stop-color="#041e47" stop-opacity=".36"/><stop offset="1" stop-color="#253463" stop-opacity=".08"/>
+    </linearGradient>
+  </defs>
+  <rect width="480" height="272" fill="url(#ocean)"/>
+  <ellipse cx="432" cy="142" rx="331" ry="209" fill="url(#light)"/>
+  <ellipse cx="15" cy="190" rx="170" ry="190" fill="url(#light)" opacity=".5"/>
+  <path fill="url(#depth)" d="M-8 145C110 114 209 260 316 184S464 102 488 107V280H-8Z"/>
+  <path fill="url(#flow)" d="M-8 108C77 119 111 195 252 192S400 96 488 118V90C385 61 355 192 208 186S71 114-8 108Z"/>
+  <path fill="#b9e8ff" opacity=".14" d="M-8 101C57 106 103 181 246 189S410 63 488 86V92C404 73 396 213 220 188S53 110-8 101Z"/>
+  <path fill="url(#flow)" opacity=".7" d="M-8 142C62 117 126 197 253 181S391 93 488 87V81C353 78 342 168 228 179S60 115-8 129Z"/>
+  <path fill="#acdfff" opacity=".12" d="M-9 114Q53 96 165 166C288 241 373 70 488 134V99C403 72 319 204 205 177S64 99-9 114Z"/>
+  <path fill="#0b2358" opacity=".32" d="M-8 117C112 95 161 267 322 178S444 152 488 159V173C392 139 320 256 178 203S70 122-8 131Z"/>
+  <g fill="none" stroke="url(#sheen)" stroke-width=".8">
+    <path d="M-8 117C112 95 161 267 322 178S444 152 488 159"/>
+    <path d="M-8 102C85 100 149 224 279 185S404 62 488 91"/>
+    <path d="M-8 108C77 119 111 195 252 192S400 96 488 118"/>
+    <path d="M-8 143C62 117 126 197 253 181S391 93 488 87"/>
+    <path stroke-width=".55" d="M-4 148C80 113 172 252 304 162S432 102 485 95"/>
+    <path stroke-width=".4" d="M-4 114C82 96 112 198 263 174S388 68 488 80"/>
+  </g>
+  <ellipse cx="225" cy="170" rx="226" ry="118" fill="url(#contrast)"/>
+</svg>

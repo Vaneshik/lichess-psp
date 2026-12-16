@@ -7,6 +7,9 @@ int main(void) {
     char form[192];
     GameOptions options = {OPPONENT_HUMAN, 0, 0, 1, 0};
     assert(game_form(&options, form, sizeof(form)));
+    assert(!strcmp(form, "time=10&increment=0&rated=false&color=random&variant=standard"));
+    options.clock = 1;
+    assert(game_form(&options, form, sizeof(form)));
     assert(!strcmp(form, "time=10&increment=5&rated=false&color=random&variant=standard"));
     options.rated = 1;
     options.color = 2;

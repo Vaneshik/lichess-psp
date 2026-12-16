@@ -1,8 +1,8 @@
 #include "game_options.h"
 #include <stdio.h>
 const ClockPreset clock_presets[CLOCK_PRESET_COUNT] = {
-    {"10+5", 10, 5}, {"10+0", 10, 0}, {"15+10", 15, 10}, {"30+0", 30, 0}};
-const char *const color_names[3] = {"random", "white", "black"};
+    {"10+0", 10, 0}, {"10+5", 10, 5}, {"15+10", 15, 10}, {"30+0", 30, 0}};
+static const char *const color_names[3] = {"random", "white", "black"};
 int game_form(const GameOptions *o, char *out, size_t cap) {
     if (!o || o->opponent < 0 || o->opponent > 1 || o->clock < 0 ||
         o->clock >= CLOCK_PRESET_COUNT || o->rated < 0 || o->rated > 1 || o->level < 1 ||
