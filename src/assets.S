@@ -2,7 +2,7 @@
     .balign 4
     .global font_data
 font_data:
-    .incbin "assets/inter.bin"
+    .incbin "assets/roboto.bin"
 
     .macro image name
     .balign 4
@@ -11,6 +11,6 @@ font_data:
     .incbin "assets/\name\().png"
 \name\()_end:
     .endm
-    image cover
+    image knight
     image pieces
     image icons

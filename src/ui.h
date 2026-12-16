@@ -21,8 +21,10 @@ typedef enum {
 } View;
 typedef enum {
     CONNECT,
+    SIGN_OUT,
     START_LOCAL,
     NEW_GAME,
+    PLAY_AI,
     LIST,
     RESUME,
     OFFER,
@@ -41,8 +43,8 @@ typedef struct {
     Icon icon;
     const char *label;
 } MenuItem;
-enum { THEME, TARGETS, AUTO_FLIP, SOUND, PROFILE, TEST };
-enum { OPPONENT, CLOCK_TYPE, STRENGTH, SIDE, BEGIN };
+enum { THEME, TARGETS, AUTO_FLIP, SOUND, PROFILE, TEST, ACCOUNT };
+enum { CLOCK_TYPE, STRENGTH, SIDE };
 #define THEME_COUNT 3
 
 typedef struct {
@@ -50,7 +52,7 @@ typedef struct {
     int index, local, flipped, cursor, selected, request;
     uint64_t targets;
     unsigned int now, moved_at, hint_until, started;
-    char hint[96];
+    char hint[192];
     Action confirm;
     GameOptions options;
     int theme, show_targets, auto_flip, sound;

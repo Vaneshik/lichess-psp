@@ -1,11 +1,12 @@
 TARGET = psp-lichess
-OBJS = src/main.o src/screens.o src/draw.o src/assets.o src/network.o src/core.o src/chess.o src/rtc_time.o src/game_options.o
+OBJS = src/main.o src/screens.o src/draw.o src/assets.o src/network.o src/sign_in.o \
+       src/third_party/qrcodegen.o src/core.o src/chess.o src/rtc_time.o src/game_options.o
 CFLAGS = -O2 -G0 -Wall -Wextra -Werror -std=gnu99 -MMD -MP
 CPPFLAGS += $(EXTRA_CPPFLAGS)
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 LDFLAGS = -Wl,--wrap=time,--wrap=clock_gettime,--wrap=gettimeofday
-LIBS = -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lpng -lz -lpthreadglue -lpthread -lcglue -lm -lc -lpspsdk -lpspdebug -lpspdisplay -lpspctrl -lpsppower -lpspaudio -lpsputility -lpspnet_apctl -lpspnet_inet -lpspnet_resolver -lpspnet -lpsprtc
+LIBS = -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lpng -lz -lpthreadglue -lpthread -lcglue -lm -lc -lpspsdk -lpspdebug -lpspdisplay -lpspctrl -lpsppower -lpspaudio -lpsputility -lpspnet_apctl -lpspnet_inet -lpspnet_resolver -lpspnet -lpsprtc -lpspchnnlsv
 EXTRA_TARGETS = EBOOT.PBP
 EXTRA_CLEAN = $(OBJS:.o=.d)
 PSP_EBOOT_TITLE = Lichess PSP
@@ -19,7 +20,7 @@ HOST_CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Werror
 ifneq ($(MAKECMDGOALS),test)
 PSPSDK := $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
-src/assets.o: assets/cover.png assets/pieces.png assets/icons.png assets/inter.bin
+src/assets.o: assets/knight.png assets/pieces.png assets/icons.png assets/roboto.bin
 EBOOT.PBP: $(PSP_EBOOT_ICON) $(PSP_EBOOT_PIC1)
 -include $(OBJS:.o=.d)
 endif

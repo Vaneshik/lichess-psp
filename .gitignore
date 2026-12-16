@@ -1,5 +1,7 @@
 /config.ini
 /preferences.ini
+/login.token
+/login.tmp
 *.log
 *.o
 *.d

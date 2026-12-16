@@ -6,6 +6,7 @@
 #include <pspdebug.h>
 #include <pspdisplay.h>
 #include <psppower.h>
+#include <psputility_sysparam.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,18 +18,24 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 PSP_HEAP_SIZE_KB(10 * 1024);
 PSP_MAIN_THREAD_STACK_SIZE_KB(128);
 
+int russian;
 UI ui = {.view = HOME,
+         .theme = 1,
          .selected = -1,
          .cursor = 12,
          .show_targets = 1,
          .sound = 1,
-         .options = {OPPONENT_HUMAN, 0, 0, 1, 0}};
+         .options = {OPPONENT_HUMAN, 1, 0, 1, 0}};
 static LocalGame local_game;
 static View back_view;
+static View options_from;
+static int options_index;
 static int back_index, wait_revision;
 static int observed_revision = -1, last_ply = -1, prefs_changed;
 static char observed_game[16];
 static char expected_offer;
+static enum { KEEP_WAITING, GO_BACK, SHOW_FILE_HELP } cancel_action;
+static int help_from_settings;
 static int channel = -1;
 static short sounds[2][4096] __attribute__((aligned(64)));
 
@@ -93,12 +100,8 @@ static void load_config(void) {
         end = value + strlen(value);
         while (end > value && isspace((unsigned char)end[-1]))
             *--end = 0;
-        if (!strcmp(key, "token") && strlen(value) < sizeof(access_token)) {
-            int valid = 1;
-            for (const char *p = value; *p; ++p)
-                if (!isalnum((unsigned char)*p) && *p != '_')
-                    valid = 0;
-            if (valid && strcmp(value, "PASTE_YOUR_TOKEN_HERE"))
+        if (!strcmp(key, "token")) {
+            if (valid_token(value))
                 strcpy(access_token, value);
         } else if (!strcmp(key, "wifi_profile")) {
             int n = atoi(value);
@@ -111,6 +114,9 @@ static void load_config(void) {
     fclose(f);
 }
 static void load_preferences(void) {
+    int language;
+    if (sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &language) == 0)
+        russian = language == PSP_SYSTEMPARAM_LANGUAGE_RUSSIAN;
     FILE *f = fopen("preferences.ini", "rb");
     if (!f)
         return;
@@ -122,6 +128,8 @@ static void load_preferences(void) {
         ui.show_targets = !!targets;
         ui.auto_flip = !!flip;
         ui.sound = !!sound_on;
+        if (fscanf(f, " russian=%d", &language) == 1)
+            russian = language == 1;
     }
     fclose(f);
 }
@@ -131,8 +139,8 @@ static int save_preferences(void) {
     FILE *f = fopen("preferences.ini", "wb");
     if (!f)
         return 0;
-    int written = fprintf(f, "theme=%d\ntargets=%d\nauto_flip=%d\nsound=%d\n", ui.theme,
-                          ui.show_targets, ui.auto_flip, ui.sound);
+    int written = fprintf(f, "theme=%d\ntargets=%d\nauto_flip=%d\nsound=%d\nrussian=%d\n", ui.theme,
+                          ui.show_targets, ui.auto_flip, ui.sound, russian);
     prefs_changed = fclose(f) != 0 || written < 0;
     return !prefs_changed;
 }
@@ -156,6 +164,18 @@ static void notice(const char *message, View back, int index) {
     back_index = index;
     show(NOTICE, 0);
     snprintf(ui.hint, sizeof(ui.hint), "%s", message);
+}
+static void store_preferences(void) {
+    if (!save_preferences())
+        notice(TR("Settings changed, but could not save preferences.ini.",
+                  "Не удалось записать preferences.ini. Настройки действуют до выхода."),
+               ui.view, ui.index);
+}
+static void new_online(int opponent) {
+    options_from = ui.view;
+    options_index = ui.index;
+    ui.options.opponent = opponent;
+    show(OPTIONS, CLOCK_TYPE);
 }
 static void go_menu(const AppState *s, Action focus) {
     show(s->pos.valid && !s->pos.ended ? PAUSE : HOME, 0);
@@ -189,10 +209,33 @@ static void start_request(int type, int index, const AppState *s) {
         ui.started = ui.now;
         show(WAITING, 0);
     } else
-        notice(s->network_failed ? s->message : "Waiting for the previous request.", ui.view,
-               ui.index);
+        notice(s->network_failed ? s->message : TR("Waiting for Lichess.", "Ждём ответ Lichess."),
+               ui.view, ui.index);
 }
 static void request_done(const AppState *s) {
+    if (cancel_action != KEEP_WAITING) {
+        int file_help = cancel_action == SHOW_FILE_HELP;
+        cancel_action = KEEP_WAITING;
+        if (file_help && !s->connected) {
+            show(SETUP, 0);
+            return;
+        }
+        if (ui.request == CMD_CONNECT) {
+            go_menu(s, s->connected ? NEW_GAME : CONNECT);
+            return;
+        }
+        if (ui.request == CMD_LIST || ui.request == CMD_DIAGNOSTIC) {
+            show(back_view, back_index);
+            return;
+        }
+    }
+    if (ui.request == CMD_SIGN_OUT) {
+        if (s->message[0])
+            notice(s->message, PREFERENCES, ACCOUNT);
+        else
+            show(HOME, 0);
+        return;
+    }
     if (ui.request == CMD_CONNECT || ui.request == CMD_LIST) {
         if (!s->listed)
             notice(s->message, ui.request == CMD_CONNECT ? HOME : back_view, back_index);
@@ -200,6 +243,10 @@ static void request_done(const AppState *s) {
             show(HOME, 0);
         else
             show(CURRENT, 0);
+        if (ui.request == CMD_CONNECT && s->save_failed && s->listed)
+            notice(TR("Signed in for now. Could not save your login on the memory card.",
+                      "Вы вошли до выхода из игры. Не удалось сохранить вход на карте памяти."),
+                   ui.view, ui.index);
     } else if (ui.request == CMD_DIAGNOSTIC)
         notice(s->message, back_view, back_index);
     else if (s->current.id[0] && (s->revision != wait_revision || !s->pos.ended)) {
@@ -262,6 +309,12 @@ static void navigate(unsigned int key, int count) {
     }
 }
 static void menu_input(unsigned int key, const AppState *s) {
+    if (ui.view == HOME && (key & PSP_CTRL_SELECT)) {
+        russian ^= 1;
+        prefs_changed = 1;
+        store_preferences();
+        return;
+    }
     MenuItem items[8];
     int count = menu_items(s, items);
     navigate(key, count);
@@ -274,13 +327,11 @@ static void menu_input(unsigned int key, const AppState *s) {
     Action action = items[ui.index].action;
     switch (action) {
     case CONNECT:
-        if (!access_token[0])
-            show(SETUP, 0);
-        else
-            start_request(CMD_CONNECT, 0, s);
+        start_request(CMD_CONNECT, 0, s);
         break;
     case NEW_GAME:
-        show(OPTIONS, 0);
+    case PLAY_AI:
+        new_online(action == PLAY_AI ? OPPONENT_AI : OPPONENT_HUMAN);
         break;
     case LIST:
         start_request(CMD_LIST, 0, s);
@@ -311,6 +362,9 @@ static void confirm_input(unsigned int key, const AppState *s) {
         !((ui.confirm == RESPOND || ui.confirm == CLAIM) && (key & PSP_CTRL_SQUARE)))
         return;
     switch (ui.confirm) {
+    case SIGN_OUT:
+        start_request(CMD_SIGN_OUT, 0, s);
+        break;
     case NEW_GAME:
         start_request(CMD_NEW_GAME, 0, s);
         break;
@@ -336,25 +390,26 @@ static void confirm_input(unsigned int key, const AppState *s) {
             command = key & PSP_CTRL_SQUARE ? CMD_CLAIM_DRAW : CMD_CLAIM_WIN;
         show(BOARD, 0);
         if (!submit(command, expected_offer, NULL))
-            hint("Waiting for Lichess");
+            hint(TR("Waiting for Lichess", "Ждём ответ Lichess"));
         break;
     }
     }
 }
 static void options_input(unsigned int key, const AppState *s) {
-    navigate(key, BEGIN + 1);
+    navigate(key, SIDE + 1);
     if (key & PSP_CTRL_CIRCLE) {
-        go_menu(s, NEW_GAME);
+        show(options_from, options_index);
         return;
     }
-    int step = key & PSP_CTRL_LEFT ? -1 : key & (PSP_CTRL_RIGHT | PSP_CTRL_CROSS) ? 1 : 0;
+    if (key & PSP_CTRL_CROSS) {
+        ask(NEW_GAME, s);
+        return;
+    }
+    int step = key & PSP_CTRL_LEFT ? -1 : key & PSP_CTRL_RIGHT ? 1 : 0;
     if (!step)
         return;
     GameOptions *o = &ui.options;
     switch (ui.index) {
-    case OPPONENT:
-        o->opponent ^= 1;
-        break;
     case CLOCK_TYPE:
         o->clock = (o->clock + step + CLOCK_PRESET_COUNT) % CLOCK_PRESET_COUNT;
         break;
@@ -367,19 +422,14 @@ static void options_input(unsigned int key, const AppState *s) {
     case SIDE:
         o->color = (o->color + step + 3) % 3;
         break;
-    case BEGIN:
-        if (key & PSP_CTRL_CROSS)
-            ask(NEW_GAME, s);
-        break;
     }
 }
 static void preferences_input(unsigned int key, const AppState *s) {
     int playing = s->pos.valid && !s->pos.ended;
-    navigate(key, playing ? PROFILE : TEST + 1);
+    navigate(key, playing ? PROFILE : ACCOUNT + 1);
     if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
         go_menu(s, CONFIGURE);
-        if (!save_preferences())
-            notice("Settings applied, but could not save preferences.ini.", ui.view, ui.index);
+        store_preferences();
         return;
     }
     int step = key & PSP_CTRL_LEFT ? -1 : key & (PSP_CTRL_RIGHT | PSP_CTRL_CROSS) ? 1 : 0;
@@ -409,6 +459,16 @@ static void preferences_input(unsigned int key, const AppState *s) {
         if (key & PSP_CTRL_CROSS)
             start_request(CMD_DIAGNOSTIC, 0, s);
         break;
+    case ACCOUNT:
+        if (key & PSP_CTRL_CROSS) {
+            if (access_token[0])
+                ask(SIGN_OUT, s);
+            else {
+                help_from_settings = 1;
+                show(SETUP, 0);
+            }
+        }
+        break;
     }
 }
 static void play_move(char promotion) {
@@ -421,7 +481,7 @@ static void play_move(char promotion) {
     show(BOARD, 0);
     if (ui.local) {
         if (!local_play(&local_game, move)) {
-            hint("Illegal move");
+            hint(TR("Illegal move", "Так пойти нельзя"));
             return;
         }
         const Position *p = &local_game.pos;
@@ -433,7 +493,7 @@ static void play_move(char promotion) {
             ui.moved_at = 0;
         }
     } else if (!submit(CMD_MOVE, 0, move))
-        hint("Waiting for Lichess");
+        hint(TR("Waiting for Lichess", "Ждём ответ Lichess"));
 }
 static void board_input(unsigned int key, const AppState *s) {
     const Position *p = &s->pos;
@@ -452,7 +512,7 @@ static void board_input(unsigned int key, const AppState *s) {
             if (ui.local)
                 new_local();
             else
-                show(OPTIONS, 0);
+                new_online(p->ai ? OPPONENT_AI : OPPONENT_HUMAN);
         }
         return;
     }
@@ -469,6 +529,21 @@ static void board_input(unsigned int key, const AppState *s) {
             ask(CLAIM, s);
         return;
     }
+    if (ui.show_targets && (ui.local || (s->live && p->turn == s->current.color)) &&
+        (key & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))) {
+        int step = (key & PSP_CTRL_RTRIGGER) ? 1 : -1;
+        if (ui.flipped)
+            step = -step;
+        for (int i = 1; i <= 64; ++i) {
+            int sq = (ui.cursor + step * i + 64) % 64;
+            if (ui.selected >= 0 ? (ui.targets & (UINT64_C(1) << sq)) : position_targets(p, sq)) {
+                ui.cursor = sq;
+                break;
+            }
+        }
+        ui.hint_until = 0;
+        return;
+    }
     int row = ui.cursor / 8, col = ui.cursor % 8, step = ui.flipped ? -1 : 1;
     if (key & PSP_CTRL_LEFT)
         col -= step;
@@ -482,17 +557,19 @@ static void board_input(unsigned int key, const AppState *s) {
         ui.cursor = row * 8 + col;
     ui.hint_until = 0;
     if (key & PSP_CTRL_CIRCLE) {
+        if (ui.selected >= 0)
+            ui.cursor = ui.selected;
         deselect();
         return;
     }
     if (!(key & PSP_CTRL_CROSS))
         return;
     if (!ui.local && (s->busy || s->pending || !s->live)) {
-        hint("Waiting for Lichess");
+        hint(TR("Waiting for Lichess", "Ждём ответ Lichess"));
         return;
     }
     if (!ui.local && p->turn != s->current.color) {
-        hint("Wait for your turn");
+        hint(TR("Wait for your turn", "Сейчас ход соперника"));
         return;
     }
     char piece = p->board[ui.cursor];
@@ -502,11 +579,11 @@ static void board_input(unsigned int key, const AppState *s) {
         ui.targets = position_targets(p, ui.cursor);
         ui.selected = ui.targets ? ui.cursor : -1;
         if (!ui.targets)
-            hint("This piece cannot move");
+            hint(TR("This piece cannot move", "У этой фигуры нет ходов"));
     } else if (ui.selected < 0)
-        hint("Select one of your pieces");
+        hint(TR("Select one of your pieces", "Выберите свою фигуру"));
     else if (!(ui.targets & (UINT64_C(1) << ui.cursor)))
-        hint("Illegal move. Choose another square.");
+        hint(TR("Illegal move. Choose another square.", "Так пойти нельзя. Выберите другое поле."));
     else if (tolower((unsigned char)p->board[ui.selected]) == 'p' &&
              (ui.cursor / 8 == 0 || ui.cursor / 8 == 7))
         show(PROMOTE, 0);
@@ -517,8 +594,18 @@ static void input(unsigned int key, const AppState *s) {
     if (!key)
         return;
     if (ui.view == WAITING) {
-        if (s->request_cancelable && (key & PSP_CTRL_CIRCLE))
+        if (s->request_cancelable && (key & PSP_CTRL_CIRCLE)) {
+            cancel_action = GO_BACK;
             cancel_request();
+        } else if (s->login.username[0] && (key & (PSP_CTRL_CROSS | PSP_CTRL_SQUARE))) {
+            state_lock();
+            if (app.login.username[0] && !app.login.choice)
+                app.login.choice = (key & PSP_CTRL_CROSS) ? LOGIN_SAVE : LOGIN_ONCE;
+            state_unlock();
+        } else if (s->login.address[0] && (key & PSP_CTRL_SQUARE)) {
+            cancel_action = SHOW_FILE_HELP;
+            cancel_request();
+        }
         return;
     }
     if (ui.view == SEARCH) {
@@ -565,7 +652,7 @@ static void input(unsigned int key, const AppState *s) {
     case PROMOTE:
         navigate(key, 4);
         if (key & PSP_CTRL_CIRCLE)
-            show(BOARD, 0);
+            ui.view = BOARD;
         else if (key & PSP_CTRL_CROSS)
             play_move("qrbn"[ui.index]);
         break;
@@ -574,9 +661,13 @@ static void input(unsigned int key, const AppState *s) {
             go_menu(s, GUIDE);
         break;
     case SETUP:
-        if (key & PSP_CTRL_CIRCLE)
-            show(HOME, 0);
-        else if (key & PSP_CTRL_TRIANGLE)
+        if (key & PSP_CTRL_CIRCLE) {
+            if (help_from_settings)
+                show(PREFERENCES, ACCOUNT);
+            else
+                go_menu(s, CONNECT);
+            help_from_settings = 0;
+        } else if (key & PSP_CTRL_TRIANGLE)
             start_request(CMD_DIAGNOSTIC, 0, s);
         break;
     case CURRENT:
@@ -589,11 +680,16 @@ static void input(unsigned int key, const AppState *s) {
             else if (s->pos.valid && !s->pos.ended)
                 show(BOARD, 0);
             else
-                show(OPTIONS, 0);
+                new_online(OPPONENT_HUMAN);
         }
         break;
     case NOTICE:
-        if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS))
+        if (ui.request == CMD_CONNECT && !s->connected && (key & PSP_CTRL_SQUARE))
+            show(SETUP, 0);
+        else if (ui.request == CMD_CONNECT && !s->connected && (key & PSP_CTRL_CROSS)) {
+            if (!s->cooldown_until || (int)(ui.now - s->cooldown_until) >= 0)
+                start_request(CMD_CONNECT, 0, s);
+        } else if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS))
             show(back_view, back_index);
         break;
     default:
@@ -623,6 +719,7 @@ int main(int argc, char **argv) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
     load_config();
+    load_login();
     load_preferences();
     audio_init();
     network_start();
@@ -643,6 +740,8 @@ int main(int argc, char **argv) {
         unsigned int pressed = pad.Buttons & ~previous,
                      arrows = pad.Buttons &
                               (PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT);
+        if (ui.view == REVIEW || ui.view == BOARD)
+            arrows |= pad.Buttons & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER);
         if (arrows && !(pressed & arrows) && (int)(ui.now - repeat_at) >= 0)
             pressed |= arrows;
         if (pressed & arrows)
@@ -651,11 +750,17 @@ int main(int argc, char **argv) {
         input(pressed, &snapshot);
         if (ui.local)
             snapshot.pos = local_game.pos;
-        int animated = ui.view == WAITING || ui.view == SEARCH || ui.now - ui.moved_at < 160;
-        int timed = (ui.view == BOARD && !ui.local && !snapshot.pos.ended) || ui.hint_until ||
-                    (ui.view == NOTICE && snapshot.cooldown_until);
+        int animated =
+            (ui.view == WAITING && !snapshot.login.address[0] && !snapshot.login.username[0]) ||
+            ui.view == SEARCH || ui.now - ui.moved_at < 160;
+        int timed = (!ui.local && !snapshot.pos.ended &&
+                     (ui.view == BOARD ||
+                      (snapshot.pos.valid &&
+                       (ui.view == PAUSE || ui.view == PREFERENCES || ui.view == CONFIRM)))) ||
+                    ui.hint_until || (ui.view == NOTICE && snapshot.cooldown_until);
         if (!drawn_at || pressed || animated || last_view != ui.view ||
-            memcmp(&snapshot, &last, sizeof(snapshot)) || (timed && ui.now - drawn_at >= 100)) {
+            memcmp(&snapshot, &last, sizeof(snapshot)) || (timed && ui.now - drawn_at >= 100) ||
+            (snapshot.login.address[0] && ui.now - drawn_at >= 1000)) {
             if (ui.hint_until && (int)(ui.now - ui.hint_until) >= 0)
                 ui.hint_until = 0;
             render(&snapshot);

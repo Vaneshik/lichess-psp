@@ -204,19 +204,77 @@ static int reaches(const Position *p, int from, int to) {
     }
     return attacks(p, from, to);
 }
+static int legal(const Position *p, int from, int to) {
+    if (!reaches(p, from, to))
+        return 0;
+    Position after = *p;
+    apply(&after, from, to, 0);
+    return !position_check(&after, p->turn);
+}
 uint64_t position_targets(const Position *p, int from) {
     uint64_t targets = 0;
     if (!p->valid || p->ended || from < 0 || from >= 64 || color(p->board[from]) != p->turn)
         return 0;
-    for (int to = 0; to < 64; ++to) {
-        if (!reaches(p, from, to))
-            continue;
-        Position after = *p;
-        apply(&after, from, to, 0);
-        if (!position_check(&after, p->turn))
+    for (int to = 0; to < 64; ++to)
+        if (legal(p, from, to))
             targets |= UINT64_C(1) << to;
-    }
     return targets;
+}
+
+/* Format only the visible plies. UCI remains the wire and replay format. */
+int position_notation(const Position *game, int first, int count, MoveText *moves) {
+    Position p = {0};
+    if (first < 0 || count < 0 || first > game->ply - count || first > REVIEW_PLIES - count ||
+        !position_fen(&p, game->initial[0] ? game->initial : "startpos"))
+        return 0;
+    for (int i = 0; i < first; ++i)
+        if (!position_move(&p, game->moves[i]))
+            return 0;
+    for (int i = first; i < first + count; ++i) {
+        const char *move = game->moves[i];
+        char *out = moves[i - first];
+        int from = square(move), to = square(move + 2);
+        if (from < 0 || to < 0)
+            return 0;
+        char kind = toupper((unsigned char)p.board[from]);
+        if (kind == 'K' && abs(to - from) == 2) {
+            strcpy(out, to > from ? "O-O" : "O-O-O");
+            out += strlen(out);
+        } else {
+            if (kind != 'P') {
+                *out++ = kind;
+                int ambiguous = 0, same_file = 0, same_rank = 0;
+                for (int j = 0; j < 64; ++j) {
+                    if (j == from || p.board[j] != p.board[from] || !legal(&p, j, to))
+                        continue;
+                    ambiguous = 1;
+                    same_file |= j % 8 == from % 8;
+                    same_rank |= j / 8 == from / 8;
+                }
+                if (ambiguous && (!same_file || same_rank))
+                    *out++ = move[0];
+                if (same_file)
+                    *out++ = move[1];
+            } else if (from % 8 != to % 8)
+                *out++ = move[0];
+            if (p.board[to] != '.' || (kind == 'P' && to == p.ep))
+                *out++ = 'x';
+            *out++ = move[2];
+            *out++ = move[3];
+            if (move[4]) {
+                *out++ = '=';
+                *out++ = toupper((unsigned char)move[4]);
+            }
+        }
+        if (!position_move(&p, move))
+            return 0;
+        if (i + 1 == game->ply && !strcmp(game->reason, "mate"))
+            *out++ = '#';
+        else if (position_check(&p, p.turn))
+            *out++ = '+';
+        *out = 0;
+    }
+    return 1;
 }
 
 static int insufficient(const Position *p) {

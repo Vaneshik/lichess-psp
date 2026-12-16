@@ -19,7 +19,7 @@ a personal token, and do not distribute a fixture build.
    python3 tests/lobby_fixture.py --cert cacert.pem --key fixture.key
    ```
 
-3. Run the EBOOT in PPSSPP with networking enabled. Connect, open **New game**
+3. Run the EBOOT in PPSSPP with networking enabled. Sign in, open **Quick pairing**
    on the home screen and start a human search. The fixture pairs it and serves
    the game stream. Use **START** to abort or resign.
 4. Control the fixture at `https://localhost:19443/__control?scenario=hold`
@@ -41,6 +41,7 @@ route clears the recorded requests. Inspect `/__state` after the action.
 | Scenario | Check in the running EBOOT |
 | --- | --- |
 | `resume` | Open the existing game. Play d2d4 and verify the opponent's clock starts. |
+| `midgame`, `low_time` | Preview a game on move 14, open it and verify captures, recent notation and the clocks. The second scenario starts below ten seconds. |
 | `draw` | Press Triangle, then Cross to accept or Square to decline. Verify the resulting score or the return to play. |
 | `gone`, `returns` | Wait for the countdown. Triangle opens the claim dialog. A returning opponent closes it without a POST. |
 | `promotion` | Play a7a8 and select Knight. The move ends in `n`. |
@@ -50,10 +51,31 @@ route clears the recorded requests. Inspect `/__state` after the action.
 | `list_error` | A failed refresh displays HTTP 503 and keeps the previous screen available. |
 | `slow_test` | Run the account-free network test, then cancel with Circle. The fixture requires an absent Authorization header on this endpoint. |
 
-For an offline check, start **Pass & play** and play f2f3, e7e5, g2g4, d8h4.
-Verify Black wins by checkmate. Use L/R to inspect the last move, Circle to
-return to the result and Cross to start again.
+For an offline check, start **Two players** and play f2f3, e7e5, g2g4, d8h4.
+Verify Black wins by checkmate. Press L once and verify the move list highlights
+g4, then R to show Qh4#. Use Circle to return to the result and Cross to start
+again. On the home screen, SELECT switches English and Russian. Restart and
+check that the selected language persists.
 
-The fixture binds only to loopback and rejects normal builds or personal tokens.
+## Phone sign-in
+
+Use the isolated fixture build above with an empty token and no saved login.
+The test QR points to localhost and the callback listens only on 127.0.0.1.
+Decode the QR from a PPSSPP screenshot on the same computer and open its
+link using the local test CA. The fixture automatically approves the dummy
+account, checks the redirect, scope, client ID and PKCE challenge, then
+issues a single-use code. It omits the exchange form from `/__state`.
+
+- Check the name **MapleKnight** on the PSP. Choose Cross, restart and sign in
+  again. The second sign-in should reach the account without showing a QR.
+  **Settings → Sign out** should remove `login.token` and preserve `config.ini`.
+- With a new QR, select Square after the username appears. The game should
+  connect without creating a token file. Circle should discard the sign-in.
+- Set `scenario=deny` or `scenario=reject_code` to test a browser cancellation
+  and a rejected exchange. Neither should create a file or load an account.
+- Let a code expire after three minutes. Retrying should generate a different
+  code. A callback with unrelated state must leave the current QR on screen.
+
+The fixture binds only to loopback. Account and game routes reject normal builds or personal tokens.
 The release packager rejects the test-build marker. Restore the Mozilla CA bundle
 and run `make clean && make -j2` before making a normal release.

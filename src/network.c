@@ -2,6 +2,8 @@
 #include "version.h"
 #include <ctype.h>
 #include <curl/curl.h>
+#include <errno.h>
+#include <mbedtls/platform_util.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <pspnet.h>
@@ -84,9 +86,12 @@ void cancel_request(void) {
     state_lock();
     if (app.request_cancelable) {
         cancelled = 1;
-        snprintf(app.request_phase, sizeof(app.request_phase), "Stopping");
+        snprintf(app.request_phase, sizeof(app.request_phase), "%s", TR("Stopping", "Отмена"));
     }
     state_unlock();
+}
+int request_stopped(void) {
+    return !running || cancelled;
 }
 static void net_log(const char *stage, int code) {
     if (!diagnostics)
@@ -166,7 +171,8 @@ static int select_wifi_profile(void) {
         }
     }
     net_log("no saved Wi-Fi profiles", (int)PSP_NETPARAM_ERROR_BAD_NETCONF);
-    message("No saved Wi-Fi profile. Create one in PSP Network Settings first.");
+    message(TR("No saved Wi-Fi profile. Create one in PSP Network Settings first.",
+               "Создайте подключение Wi-Fi в сетевых настройках PSP."));
     return 0;
 }
 int submit(int type, int index, const char *move) {
@@ -214,7 +220,7 @@ static size_t receive(char *ptr, size_t size, size_t nmemb, void *opaque) {
     Response *r = opaque;
     size_t n = size * nmemb;
     if (n && active_request)
-        request_phase("Receiving");
+        request_phase(TR("Receiving", "Получение данных"));
     if (n >= sizeof(r->text) - r->used)
         return 0;
     memcpy(r->text + r->used, ptr, n);
@@ -238,10 +244,10 @@ static int progress(void *opaque, curl_off_t a, curl_off_t b, curl_off_t c, curl
         curl_easy_getinfo((CURL *)opaque, CURLINFO_APPCONNECT_TIME, &connected);
         if (connected > 0) {
             state_lock();
-            int awaiting = strcmp(app.request_phase, "Receiving") != 0;
+            int awaiting = strcmp(app.request_phase, TR("Receiving", "Получение данных")) != 0;
             state_unlock();
             if (awaiting)
-                request_phase("Waiting for response");
+                request_phase(TR("Waiting for response", "Ожидание ответа"));
         }
     }
     return !running;
@@ -253,11 +259,11 @@ static int debug_text(CURL *curl, curl_infotype type, char *data, size_t size, v
         memcpy(line, data, n);
         line[n] = 0;
         if (strstr(line, "Trying "))
-            request_phase("TCP connect");
+            request_phase(TR("TCP connect", "Подключение TCP"));
         else if (strstr(line, "Connected to "))
-            request_phase("TLS handshake");
+            request_phase(TR("TLS handshake", "Подключение TLS"));
         else if (strstr(line, "SSL connected") || strstr(line, "Re-using existing"))
-            request_phase("Waiting for response");
+            request_phase(TR("Waiting for response", "Ожидание ответа"));
     }
     /* Never record headers (Authorization), request bodies, or response bodies. */
     if (type == CURLINFO_TEXT && opaque) {
@@ -268,7 +274,7 @@ static int debug_text(CURL *curl, curl_infotype type, char *data, size_t size, v
 }
 static int verify_trace(void *opaque, mbedtls_x509_crt *cert, int depth, uint32_t *flags) {
     if (opaque && opaque == active_request)
-        request_phase("Certificates");
+        request_phase(TR("Certificates", "Сертификаты"));
     last_verify_flags |= *flags;
     FILE *log = diagnostics ? fopen("tls-verify.log", "ab") : NULL;
     if (log) {
@@ -293,7 +299,7 @@ static int verify_trace(void *opaque, mbedtls_x509_crt *cert, int depth, uint32_
 static CURLcode trace_tls_context(CURL *curl, void *context, void *opaque) {
     (void)opaque;
     if (curl == active_request)
-        request_phase("TLS handshake");
+        request_phase(TR("TLS handshake", "Подключение TLS"));
     last_verify_flags = 0;
     FILE *log = diagnostics ? fopen("tls-verify.log", "ab") : NULL;
     if (log) {
@@ -387,24 +393,31 @@ static void rate_limited(void) {
     state_lock();
     app.cooldown_until = cooldown;
     state_unlock();
-    message("Lichess is limiting requests. Please wait.");
+    message(
+        TR("Lichess is limiting requests. Please wait.", "Lichess временно ограничил запросы."));
 }
 static void curl_error(CURLcode code) {
-    char text[96];
+    char text[192];
     if (code == CURLE_PEER_FAILED_VERIFICATION) {
         if (last_verify_flags & MBEDTLS_X509_BADCERT_FUTURE)
-            strcpy(text, "TLS: certificate not valid yet. Check PSP date/time.");
+            strcpy(text, TR("TLS: certificate not valid yet. Check PSP date/time.",
+                            "Сертификат ещё не действует. Проверьте дату и время на PSP."));
         else if (last_verify_flags & MBEDTLS_X509_BADCERT_EXPIRED)
-            strcpy(text, "TLS: certificate expired. Check PSP date/time.");
+            strcpy(text, TR("TLS: certificate expired. Check PSP date/time.",
+                            "Срок действия сертификата истёк. Проверьте дату на PSP."));
         else if (last_verify_flags & MBEDTLS_X509_BADCERT_CN_MISMATCH)
-            strcpy(text, "TLS: certificate hostname mismatch. See tls-verify.log");
+            strcpy(text, TR("TLS: certificate hostname mismatch. See tls-verify.log",
+                            "Имя сайта в сертификате не совпадает. См. tls-verify.log"));
         else if (last_verify_flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
-            strcpy(text, "TLS: issuer not trusted. See tls-verify.log");
+            strcpy(text, TR("TLS: issuer not trusted. See tls-verify.log",
+                            "Неизвестный издатель сертификата. См. tls-verify.log"));
         else
-            snprintf(text, sizeof(text), "TLS verification 0x%08lX. See tls-verify.log",
+            snprintf(text, sizeof(text),
+                     TR("TLS verification 0x%08lX. See tls-verify.log",
+                        "Ошибка TLS 0x%08lX. См. tls-verify.log"),
                      (unsigned long)last_verify_flags);
     } else if (code == CURLE_SSL_CACERT_BADFILE)
-        strcpy(text, "Missing/invalid cacert.pem");
+        strcpy(text, TR("Missing/invalid cacert.pem", "Не удалось прочитать cacert.pem."));
     else
         snprintf(text, sizeof(text), "HTTPS: %.75s", curl_easy_strerror(code));
     message(text);
@@ -412,7 +425,7 @@ static void curl_error(CURLcode code) {
 static size_t request_header(char *data, size_t size, size_t count, void *opaque) {
     (void)data;
     if (opaque == active_request)
-        request_phase("Receiving");
+        request_phase(TR("Receiving", "Получение данных"));
     return size * count;
 }
 static void post_form(CURL *curl, const char *form) {
@@ -427,14 +440,14 @@ static int request(const char *path, const char *post, Response *response) {
     if (cancelled)
         return 0;
     if (!due(cooldown)) {
-        message("Rate limit. Please wait.");
+        message(TR("Rate limit. Please wait.", "Lichess временно ограничил запросы."));
         return 0;
     }
     if (!request_session)
         request_session = curl_easy_init();
     CURL *curl = request_session;
     if (!curl) {
-        message("Cannot allocate HTTPS session");
+        message(TR("Cannot allocate HTTPS session", "Недостаточно памяти для подключения."));
         return 0;
     }
     /* Reset options, but retain the verified connection, DNS and TLS session cache. */
@@ -449,10 +462,11 @@ static int request(const char *path, const char *post, Response *response) {
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, request_header);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, curl);
     FILE *log = NULL;
-    int network_test = !strcmp(path, "/api/version");
-    if (network_test) {
+    int network_test = !strcmp(path, "/api/version"), token_exchange = !strcmp(path, "/api/token");
+    if (network_test || token_exchange)
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, NULL);
-        message("Testing HTTPS to lichess.org...");
+    if (network_test) {
+        message(TR("Testing HTTPS to lichess.org...", "Проверяем соединение с lichess.org…"));
         log = diagnostics ? fopen("network.log", "wb") : NULL;
         if (log) {
             curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
@@ -469,7 +483,8 @@ static int request(const char *path, const char *post, Response *response) {
     state_lock();
     app.request_active = 1;
     app.request_started = started;
-    snprintf(app.request_phase, sizeof(app.request_phase), "DNS / connect");
+    snprintf(app.request_phase, sizeof(app.request_phase), "%s",
+             TR("DNS / connect", "Подключение"));
     state_unlock();
     if (diagnostics) {
         FILE *begin = fopen("request-timing.log", "ab");
@@ -508,31 +523,42 @@ static int request(const char *path, const char *post, Response *response) {
         if (cancelled)
             return 0;
         if (deadline_reached) {
-            message("HTTPS deadline reached. See request-timing.log");
+            message(TR("HTTPS deadline reached. See request-timing.log",
+                       "Lichess не ответил вовремя. См. request-timing.log"));
             return 0;
         }
         if (result == CURLE_SSL_CACERT_BADFILE) {
             FILE *file = fopen("cacert.pem", "rb");
             if (!file)
-                message("Cannot open cacert.pem beside EBOOT");
+                message(TR("Cannot open cacert.pem beside EBOOT",
+                           "Скопируйте cacert.pem в папку с EBOOT.PBP."));
             else {
                 fclose(file);
-                message(detail[0] ? detail : "Cannot parse CA certificates");
+                message(detail[0] ? detail
+                                  : TR("Cannot parse CA certificates",
+                                       "Не удалось прочитать сертификаты."));
             }
         } else
             curl_error(result);
         return 0;
     }
     if (status < 200 || status >= 300) {
-        char error[80] = "", text[96];
+        if (token_exchange) {
+            message(TR("Lichess could not complete sign-in. Scan a new code.",
+                       "Не удалось завершить вход. Отсканируйте новый QR-код."));
+            return -(int)status;
+        }
+        char error[80] = "", text[192];
         json_error(response->text, error, sizeof(error));
         if (status == 401)
-            strcpy(text, "HTTP 401: Check your token in config.ini and restart the app.");
+            strcpy(text, TR("HTTP 401: Check your token in config.ini and restart the app.",
+                            "HTTP 401. Проверьте токен в config.ini и перезапустите приложение."));
         else if (status == 403)
-            strcpy(text, "HTTP 403: Check board:play access and game compatibility.");
+            strcpy(text, TR("HTTP 403: Check board:play access and game compatibility.",
+                            "HTTP 403. Проверьте право board:play и доступность партии."));
         else
             snprintf(text, sizeof(text), "HTTP %ld: %.70s", status,
-                     error[0] ? error : "request rejected");
+                     error[0] ? error : TR("request rejected", "запрос отклонён"));
         message(text);
         return -(int)status;
     }
@@ -540,7 +566,7 @@ static int request(const char *path, const char *post, Response *response) {
 }
 static int connect_wifi(void) {
     static int connected_profile;
-    message("Connecting to saved Wi-Fi profile...");
+    message(TR("Connecting to saved Wi-Fi profile...", "Подключаемся к Wi-Fi…"));
     if (cancelled || !initialize_network())
         return 0;
     int state = 0;
@@ -550,9 +576,11 @@ static int connect_wifi(void) {
         return 1;
     if (!select_wifi_profile())
         return 0;
-    char connecting[96];
-    snprintf(connecting, sizeof(connecting), "Connecting to saved Wi-Fi profile %d...",
-             wifi_profile);
+    char connecting[128];
+    snprintf(
+        connecting, sizeof(connecting),
+        TR("Connecting to saved Wi-Fi profile %d...", "Подключаемся к Wi-Fi через профиль %d…"),
+        wifi_profile);
     message(connecting);
     if (state != 0) {
         sceNetApctlDisconnect();
@@ -575,7 +603,8 @@ static int connect_wifi(void) {
         sceKernelDelayThread(100000);
     }
     sceNetApctlDisconnect();
-    message("Wi-Fi failed. Check WLAN switch/profile.");
+    message(TR("Wi-Fi failed. Check WLAN switch/profile.",
+               "Проверьте переключатель WLAN и профиль Wi-Fi."));
     return 0;
 }
 static size_t stream_header(char *ptr, size_t size, size_t nmemb, void *opaque) {
@@ -624,15 +653,18 @@ static size_t stream_receive(char *ptr, size_t size, size_t nmemb, void *opaque)
                     app.pending = 0;
                     want_stream = 0;
                     snprintf(app.message, sizeof(app.message), "%s",
-                             result == -2 ? "Only standard chess is supported"
-                                          : "Invalid game state. Refresh games.");
+                             result == -2
+                                 ? TR("Only standard chess is supported",
+                                      "Доступны только обычные шахматы.")
+                                 : TR("Invalid game state. Refresh games.",
+                                      "Не удалось прочитать позицию. Обновите список партий."));
                 }
                 state_unlock();
             }
             stream_used = 0;
         } else if (ptr[i] != '\r') {
             if (stream_used + 1 >= sizeof(stream_line)) {
-                message("Game data too large");
+                message(TR("Game data too large", "Слишком много данных о партии."));
                 want_stream = 0;
                 state_lock();
                 app.pending = 0;
@@ -661,7 +693,7 @@ static void open_stream(void) {
     snprintf(path, sizeof(path), "/api/board/game/stream/%s", game_id);
     stream = base_handle(path);
     if (!stream) {
-        message("Cannot allocate game stream");
+        message(TR("Cannot allocate game stream", "Недостаточно памяти для загрузки партии."));
         want_stream = 0;
         return;
     }
@@ -673,11 +705,11 @@ static void open_stream(void) {
     game_started = game_activity;
     if (curl_multi_add_handle(multi, stream) != CURLM_OK) {
         close_stream();
-        message("Cannot start game stream");
+        message(TR("Cannot start game stream", "Не удалось подключиться к партии."));
         want_stream = 0;
         return;
     }
-    message("Synchronizing game...");
+    message(TR("Synchronizing game...", "Сверяем позицию с Lichess…"));
 }
 static void choose_game(const Game *g) {
     close_stream();
@@ -686,7 +718,7 @@ static void choose_game(const Game *g) {
     app.current = *g;
     memset(&app.pos, 0, sizeof(app.pos));
     app.pending = 0;
-    strcpy(app.message, "Opening game...");
+    strcpy(app.message, TR("Opening game...", "Открываем партию…"));
     ++app.revision;
     state_unlock();
     want_stream = 1;
@@ -696,13 +728,13 @@ static void choose_game(const Game *g) {
 static int list_games(Response *r) {
     if (!connect_wifi())
         return -1;
-    message("Checking current games...");
+    message(TR("Checking current games...", "Проверяем список партий…"));
     if (request("/api/account/playing?nb=8", NULL, r) != 1)
         return -1;
     Game games[8];
     int count = parse_games(r->text, games, 8);
     if (count < 0) {
-        message("Invalid games response");
+        message(TR("Invalid games response", "Не удалось прочитать список партий."));
         return -1;
     }
     state_lock();
@@ -810,10 +842,10 @@ static void lobby_error(long status, CURLcode result, const LobbyChannel *channe
         curl_error(result);
         return;
     }
-    char error[72] = "", text[96];
+    char error[72] = "", text[192];
     json_error(channel->error, error, sizeof(error));
-    snprintf(text, sizeof(text), "Search HTTP %ld: %.65s", status,
-             error[0] ? error : "please try again");
+    snprintf(text, sizeof(text), TR("Search HTTP %ld: %.65s", "Поиск. HTTP %ld: %.65s"), status,
+             error[0] ? error : TR("please try again", "попробуйте ещё раз"));
     message(text);
 }
 
@@ -832,14 +864,14 @@ static int open_existing(Response *response) {
 static void start_new_game(const GameOptions *options, Response *response) {
     char form[192];
     if (!game_form(options, form, sizeof(form))) {
-        message("Invalid game options");
+        message(TR("Invalid game options", "Проверьте параметры партии."));
         return;
     }
     state_lock();
     int authenticated = app.connected;
     state_unlock();
     if (!authenticated) {
-        message("Connect to Lichess first");
+        message(TR("Connect to Lichess first", "Сначала войдите в Lichess."));
         return;
     }
     /* Keep this small client to one current standard game at a time. This also
@@ -862,11 +894,13 @@ static void start_new_game(const GameOptions *options, Response *response) {
             if (strlen(game.id) == 8 && color[0])
                 choose_game(&game);
             else if (open_existing(response) == 0)
-                message("Game created. Refresh current games.");
+                message(TR("Game created. Refresh current games.",
+                           "Партия создана. Обновите список партий."));
         } else if (result == 0 && due(cooldown)) {
             /* Never repeat an uncertain game-creation POST. */
             if (open_existing(response) == 0)
-                message("Creation not confirmed. Refresh current games before retrying.");
+                message(TR("Creation not confirmed. Refresh current games before retrying.",
+                           "Создание партии не подтверждено. Сначала обновите список партий."));
         }
         return;
     }
@@ -877,15 +911,16 @@ static void start_new_game(const GameOptions *options, Response *response) {
     events = lobby_handle("/api/stream/event", &event_channel);
     if (!events) {
         seeking = 0;
-        message("Cannot allocate event stream");
+        message(
+            TR("Cannot allocate event stream", "Недостаточно памяти для подключения к Lichess."));
         return;
     }
     if (curl_multi_add_handle(multi, events) != CURLM_OK) {
         stop_search();
-        message("Cannot start event stream");
+        message(TR("Cannot start event stream", "Не удалось получить события Lichess."));
         return;
     }
-    message("Connecting to the lobby...");
+    message(TR("Connecting to the lobby...", "Подключаемся к Lichess…"));
 }
 
 static void maintain_search(Response *response) {
@@ -903,27 +938,29 @@ static void maintain_search(Response *response) {
         seek = lobby_handle("/api/board/seek", &seek_channel);
         if (!seek) {
             stop_search();
-            message("Cannot allocate seek");
+            message(TR("Cannot allocate seek", "Недостаточно памяти для поиска."));
             return;
         }
         post_form(seek, seek_form);
         if (curl_multi_add_handle(multi, seek) != CURLM_OK) {
             stop_search();
-            message("Cannot start seek");
+            message(TR("Cannot start seek", "Не удалось начать поиск."));
             return;
         }
-        message("Searching for an opponent...");
+        message(TR("Searching for an opponent...", "Ищем соперника…"));
     }
     if (seek_finished && due(match_deadline)) {
         stop_search();
         if (open_existing(response) == 0)
-            message("Search expired or cancelled. Start a new search.");
+            message(TR("Search expired or cancelled. Start a new search.",
+                       "Поиск завершён. Начните новый поиск."));
         return;
     }
     if ((events && now() - event_channel.activity > 45000) ||
         (seek && now() - seek_channel.activity > 45000)) {
         stop_search();
-        message("Lobby connection lost. Refresh current games.");
+        message(TR("Lobby connection lost. Refresh current games.",
+                   "Связь с Lichess потеряна. Обновите список партий."));
     }
 }
 
@@ -958,16 +995,17 @@ static void board_action(const Command *command, Response *response) {
     move_ply = app.pos.ply;
     state_unlock();
     if (!active || !game_id[0]) {
-        message("Wait for the game to reconnect.");
+        message(TR("Wait for the game to reconnect.", "Дождитесь подключения к партии."));
         return;
     }
     if ((command->type == CMD_CLAIM_WIN || command->type == CMD_CLAIM_DRAW) && !can_claim) {
-        message("The claim is no longer available.");
+        message(TR("The claim is no longer available.", "Уже нельзя запросить результат."));
         return;
     }
     if ((command->type == CMD_DRAW || command->type == CMD_DECLINE) &&
         draw_offer != command->index) {
-        message("The draw offer changed. Please check the board.");
+        message(TR("The draw offer changed. Please check the board.",
+                   "Предложение ничьей изменилось. Проверьте позицию."));
         return;
     }
     char path[128];
@@ -1014,32 +1052,176 @@ static void board_action(const Command *command, Response *response) {
     }
 }
 
+static int set_headers(const char *token) {
+    struct curl_slist *list =
+        curl_slist_append(NULL, "Accept: application/json, application/x-ndjson");
+    if (!list)
+        return 0;
+    char auth[1100];
+    snprintf(auth, sizeof(auth), "Authorization: Bearer %s", token);
+    struct curl_slist *next = curl_slist_append(list, auth);
+    mbedtls_platform_zeroize(auth, sizeof(auth));
+    if (!next) {
+        curl_slist_free_all(list);
+        return 0;
+    }
+    curl_slist_free_all(headers);
+    headers = next;
+    return 1;
+}
+static int save_login(const char *token) {
+    FILE *f = fopen("login.tmp", "wb");
+    if (!f)
+        return 0;
+    int ok = fwrite(token, 1, strlen(token), f) == strlen(token);
+    if (fclose(f) != 0 || !ok || rename("login.tmp", SAVED_LOGIN) != 0) {
+        remove("login.tmp");
+        return 0;
+    }
+    return 1;
+}
+static int ask_to_remember(const char *username) {
+    state_lock();
+    strcpy(app.login.username, username);
+    app.login.until = now() + 120000;
+    state_unlock();
+    int choice = LOGIN_WAIT;
+    while (!request_stopped()) {
+        state_lock();
+        choice = app.login.choice;
+        int expired = due(app.login.until);
+        state_unlock();
+        if (choice != LOGIN_WAIT || expired)
+            break;
+        sceKernelDelayThread(50000);
+    }
+    state_lock();
+    memset(&app.login, 0, sizeof(app.login));
+    if (cancelled)
+        choice = LOGIN_WAIT;
+    else if (choice != LOGIN_WAIT)
+        app.request_cancelable = 0;
+    state_unlock();
+    return choice;
+}
+static int phone_login(Response *response, char username[32]) {
+    char form[1400] = {0}, token[sizeof(access_token) + 1] = {0};
+    int ok = 0;
+    const char *error = sign_in_form(form, sizeof(form));
+    if (error || request_stopped()) {
+        if (error)
+            message(error);
+        goto done;
+    }
+    message(TR("Checking your account…", "Проверяем аккаунт…"));
+    if (request("/api/token", form, response) != 1)
+        goto done;
+    if (!json_string(response->text, "access_token", token, sizeof(token)) || !valid_token(token) ||
+        !set_headers(token)) {
+        message(TR("Invalid sign-in response.", "Lichess не подтвердил вход."));
+        goto done;
+    }
+    if (request("/api/account", NULL, response) != 1)
+        goto done;
+    if (!json_string(response->text, "username", username, 32) || !username[0]) {
+        message(TR("Cannot load this account.", "Не удалось загрузить профиль."));
+        goto done;
+    }
+    int choice = ask_to_remember(username);
+    if (choice == LOGIN_WAIT || request_stopped()) {
+        message(TR("Sign-in cancelled.", "Вход отменён."));
+        goto done;
+    }
+    strcpy(access_token, token);
+    if (choice == LOGIN_SAVE) {
+        int saved = save_login(token);
+        state_lock();
+        app.saved_login = saved;
+        app.save_failed = !saved;
+        state_unlock();
+    }
+    ok = 1;
+done:
+    if (!ok) {
+        curl_slist_free_all(headers);
+        headers = NULL;
+    }
+    mbedtls_platform_zeroize(token, sizeof(token));
+    mbedtls_platform_zeroize(form, sizeof(form));
+    mbedtls_platform_zeroize(response, sizeof(*response));
+    return ok;
+}
+static void sign_in(Response *response) {
+    if (!due(cooldown)) {
+        message(TR("Please wait before signing in again.", "Подождите перед повторным входом."));
+        return;
+    }
+    if (!connect_wifi())
+        return;
+    char username[32] = "";
+    if (access_token[0]) {
+        if (!set_headers(access_token)) {
+            message(TR("Cannot initialize HTTPS", "Не удалось запустить HTTPS."));
+            return;
+        }
+        int result = request("/api/account", NULL, response);
+        if (result == 1) {
+            if (!json_string(response->text, "username", username, sizeof(username)) ||
+                !username[0]) {
+                message(TR("Invalid account response", "Не удалось загрузить профиль."));
+                return;
+            }
+        } else if (result != -401)
+            return;
+    }
+    if (!username[0] && !phone_login(response, username))
+        return;
+    state_lock();
+    app.connected = 1;
+    app.request_cancelable = 1;
+    strcpy(app.account, username);
+    state_unlock();
+    list_games(response);
+}
+static void sign_out(void) {
+    if (app.saved_login && remove(SAVED_LOGIN) != 0 && errno != ENOENT) {
+        message(TR("Cannot remove login.token. Check the memory card.",
+                   "Не удалось удалить login.token. Проверьте карту памяти."));
+        return;
+    }
+    close_stream();
+    want_stream = 0;
+    game_id[0] = 0;
+    mbedtls_platform_zeroize(access_token, sizeof(access_token));
+    curl_slist_free_all(headers);
+    headers = NULL;
+    state_lock();
+    app.account[0] = app.message[0] = 0;
+    app.connected = app.saved_login = app.save_failed = app.game_count = app.listed = 0;
+    memset(app.games, 0, sizeof(app.games));
+    memset(&app.current, 0, sizeof(app.current));
+    memset(&app.pos, 0, sizeof(app.pos));
+    ++app.revision;
+    state_unlock();
+}
 static int network_thread(SceSize args, void *argp) {
     (void)args;
     (void)argp;
     log_session();
     Response *response = malloc(sizeof(*response));
     if (!response) {
-        network_failed("Not enough memory to start networking.");
+        network_failed(
+            TR("Not enough memory to start networking.", "Недостаточно памяти для работы сети."));
         return 0;
     }
     if (curl_global_init(CURL_GLOBAL_SSL) != CURLE_OK) {
-        network_failed("Cannot initialize TLS");
+        network_failed(TR("Cannot initialize TLS", "Не удалось запустить TLS."));
         free(response);
         return 0;
     }
-    char auth[1100];
-    snprintf(auth, sizeof(auth), "Authorization: Bearer %s", access_token);
-    if (access_token[0])
-        headers = curl_slist_append(NULL, auth);
-    memset(auth, 0, sizeof(auth));
-    headers = curl_slist_append(headers, "Accept: application/json, application/x-ndjson");
     multi = curl_multi_init();
-    if (!headers || !multi) {
-        network_failed("Cannot initialize HTTPS");
-        curl_slist_free_all(headers);
-        if (multi)
-            curl_multi_cleanup(multi);
+    if (!multi) {
+        network_failed(TR("Cannot initialize HTTPS", "Не удалось запустить HTTPS."));
         curl_global_cleanup();
         free(response);
         return 0;
@@ -1056,9 +1238,10 @@ static int network_thread(SceSize args, void *argp) {
                 match_ready = 0;
                 /* Pairing can race with cancellation. Recover an already-created game. */
                 if (!due(cooldown))
-                    message("Search cancelled. Wait for the rate limit.");
+                    message(TR("Search cancelled. Wait for the rate limit.",
+                               "Поиск отменён. Дождитесь снятия ограничения."));
                 else if (open_existing(response) == 0)
-                    message("Search cancelled.");
+                    message(TR("Search cancelled.", "Поиск отменён."));
             } else if (command.type == CMD_CONNECT) {
                 stop_search();
                 close_stream();
@@ -1068,29 +1251,19 @@ static int network_thread(SceSize args, void *argp) {
                 app.pending = 0;
                 app.account[0] = 0;
                 state_unlock();
-                if (!access_token[0])
-                    message("Add your token to config.ini first");
-                else if (connect_wifi() && request("/api/account", NULL, response) == 1) {
-                    char username[32] = "";
-                    json_string(response->text, "username", username, sizeof(username));
-                    if (username[0]) {
-                        state_lock();
-                        app.connected = 1;
-                        snprintf(app.account, sizeof(app.account), "%s", username);
-                        state_unlock();
-                        list_games(response);
-                    } else
-                        message("Invalid account response");
-                }
+                sign_in(response);
+            } else if (command.type == CMD_SIGN_OUT) {
+                sign_out();
             } else if (command.type == CMD_DIAGNOSTIC) {
                 if (!diagnostics) {
                     diagnostics = 1;
                     log_session();
                 }
                 if (connect_wifi() && request("/api/version", NULL, response) == 1)
-                    message("Wi-Fi + HTTPS OK. Certificate verified.");
+                    message(TR("Wi-Fi + HTTPS OK. Certificate verified.",
+                               "Соединение с Lichess работает. Сертификат проверен."));
             } else if (!due(cooldown)) {
-                message("Rate limit. Please wait.");
+                message(TR("Rate limit. Please wait.", "Lichess временно ограничил запросы."));
             } else if (command.type == CMD_LIST) {
                 list_games(response);
             } else if (command.type == CMD_OPEN) {
@@ -1109,8 +1282,9 @@ static int network_thread(SceSize args, void *argp) {
             state_lock();
             if (cancelled) {
                 app.listed = 0;
-                strcpy(app.message, command.type == CMD_DIAGNOSTIC ? "Network test cancelled."
-                                                                   : "Request cancelled.");
+                strcpy(app.message, command.type == CMD_DIAGNOSTIC
+                                        ? TR("Network test cancelled.", "Проверка сети отменена.")
+                                        : TR("Request cancelled.", "Запрос отменён."));
                 cancelled = 0;
             }
             app.request_cancelable = 0;
@@ -1145,7 +1319,8 @@ static int network_thread(SceSize args, void *argp) {
                 retry_at = now() + 3000;
                 if (seeking)
                     stop_search();
-                message("Connection error. Refresh current games.");
+                message(TR("Connection error. Refresh current games.",
+                           "Связь прервалась. Обновите список партий."));
             }
             int left;
             CURLMsg *event;
@@ -1174,12 +1349,17 @@ static int network_thread(SceSize args, void *argp) {
                         rate_limited();
                     else if (status == 401 || status == 403 || status == 404) {
                         want_stream = 0;
-                        message(status == 404 ? "Game unavailable. Refresh current games."
-                                              : "Board API denied. Check token and game type.");
+                        message(
+                            status == 404
+                                ? TR("Game unavailable. Refresh current games.",
+                                     "Партия недоступна. Обновите список партий.")
+                                : TR("Board API denied. Check token and game type.",
+                                     "Проверьте токен и тип партии. Lichess отказал в доступе."));
                     } else if (result != CURLE_OK)
                         curl_error(result);
                     else if (want_stream)
-                        message("Connection lost. Reconnecting...");
+                        message(
+                            TR("Connection lost. Reconnecting...", "Восстанавливаем соединение…"));
                     retry_at = now() + (unsigned int)retry_delay * 1000;
                     if (retry_delay < 30)
                         retry_delay *= 2;
@@ -1188,7 +1368,8 @@ static int network_thread(SceSize args, void *argp) {
                     if (status == 200 && result == CURLE_OK) {
                         seek_finished = 1;
                         match_deadline = now() + 5000;
-                        message("Search completed. Waiting for the game...");
+                        message(TR("Search completed. Waiting for the game...",
+                                   "Поиск завершён. Ждём начала партии…"));
                     } else {
                         lobby_error(status, result, &seek_channel);
                         stop_search();
@@ -1204,7 +1385,8 @@ static int network_thread(SceSize args, void *argp) {
             if (stream && now() - game_activity > 45000) {
                 close_stream();
                 retry_at = now() + 2000;
-                message("Stream timed out. Reconnecting...");
+                message(TR("Stream timed out. Reconnecting...",
+                           "Нет ответа от Lichess. Подключаемся заново…"));
             }
             if (stream || events || seek) {
                 int fds;
@@ -1247,5 +1429,6 @@ void network_start(void) {
     SceUID thread = sceKernelCreateThread("lichess_https", network_thread, 0x18, 256 * 1024,
                                           PSP_THREAD_ATTR_USER, NULL);
     if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0)
-        network_failed("Cannot start network thread");
+        network_failed(
+            TR("Cannot start network thread", "Не удалось запустить сетевое подключение."));
 }

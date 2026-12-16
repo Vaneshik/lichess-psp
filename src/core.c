@@ -187,6 +187,8 @@ static int read_game(const Json *j, int obj, Game *game) {
     next.color = eq(j, color, "black") ? 'b' : 'w';
     next.my_turn = eq(j, field(j, obj, "isMyTurn"), "true");
     next.seconds_left = number(j, obj, "secondsLeft", -1);
+    str(j, field(j, obj, "fen"), next.fen, sizeof(next.fen));
+    str(j, field(j, obj, "lastMove"), next.last, sizeof(next.last));
     str(j, field(j, field(j, obj, "opponent"), "username"), next.opponent, sizeof(next.opponent));
     if (!next.opponent[0])
         strcpy(next.opponent, "Opponent");

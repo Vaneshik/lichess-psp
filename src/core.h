@@ -17,7 +17,7 @@ typedef struct {
 } Position;
 
 typedef struct {
-    char id[16], opponent[32], color;
+    char id[16], opponent[32], color, fen[128], last[6];
     int my_turn, seconds_left;
 } Game;
 typedef struct {
@@ -29,6 +29,8 @@ typedef struct {
 int position_fen(Position *p, const char *fen);
 int position_move(Position *p, const char *uci);
 int position_review(const Position *game, int ply, Position *frame);
+typedef char MoveText[10];
+int position_notation(const Position *game, int first, int count, MoveText *moves);
 int position_check(const Position *p, char color);
 uint64_t position_targets(const Position *p, int from);
 void local_start(LocalGame *game);

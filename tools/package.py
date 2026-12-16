@@ -21,9 +21,9 @@ def public_files():
 
 
 def public_check(files):
-    token_pattern = re.compile(rb"\blip_[A-Za-z0-9_]{8,}\b")
+    token_pattern = re.compile(rb"\bli[po]_[A-Za-z0-9_]{8,}\b")
     for path in files:
-        if path.name in ("config.ini", "preferences.ini"):
+        if path.name in ("config.ini", "preferences.ini", "login.token", "login.tmp"):
             raise SystemExit("Personal settings cannot be packaged")
         data = path.read_bytes()
         if token_pattern.search(data):
