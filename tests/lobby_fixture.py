@@ -24,7 +24,8 @@ MIDGAME = ("e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d
 
 def reset(scenario):
     authorizations.clear()
-    playing = scenario in ("resume", "draw", "promotion", "lost_move", "reconnect", "gone", "returns")
+    playing = scenario in ("resume", "draw", "promotion", "lost_move", "reconnect", "gone", "returns",
+                           "rejected_move", "applied_400")
     state.update(scenario=scenario, requests=[], game=playing, color="white",
                  generation=state["generation"] + 1, cancellations=0, status="started",
                  moves="" if scenario == "promotion" else "e2e4 e7e5 g1f3 b8c6",
@@ -297,11 +298,17 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/board/game/test0001/move/"):
             move = path.rsplit("/", 1)[1]
             with lock:
-                state.update(moves=(state["moves"] + " " + move).strip(), offer=None)
-                if state["scenario"] == "lost_move":
-                    self.close_connection = True
-                    return
-            self.json({"ok": True})
+                scenario = state["scenario"]
+                if scenario != "rejected_move":
+                    state.update(moves=(state["moves"] + " " + move).strip(), offer=None)
+                if scenario in ("rejected_move", "applied_400"):
+                    state["scenario"] = "resume"
+            if scenario == "lost_move":
+                self.close_connection = True
+            elif scenario in ("rejected_move", "applied_400"):
+                self.json({"error": "Move rejected"}, 400)
+            else:
+                self.json({"ok": True})
         elif path in ("/api/board/game/test0001/draw/yes", "/api/board/game/test0001/draw/no"):
             with lock:
                 if path.endswith("/no"):

@@ -30,6 +30,8 @@ static Command queued;
 static struct curl_slist *headers;
 static unsigned int cooldown, retry_at, pending_at;
 static int network_initialized, move_ply, retry_delay = 2;
+/* A move got HTTP 400. The next gameFull decides whether it was applied. */
+static int pending_rejected;
 static int common_loaded, inet_loaded;
 static CURL *stream;
 static CURL *request_session;
@@ -388,6 +390,15 @@ static void trace_transfer(CURL *curl, const char *operation, CURLcode result,
         fclose(file);
     }
 }
+static void timing_note(const char *note) {
+    if (!diagnostics)
+        return;
+    FILE *file = fopen("request-timing.log", "ab");
+    if (file) {
+        fprintf(file, "%u note %s\n", now(), note);
+        fclose(file);
+    }
+}
 static void rate_limited(void) {
     cooldown = now() + 61000;
     state_lock();
@@ -428,10 +439,21 @@ static size_t request_header(char *data, size_t size, size_t count, void *opaque
         request_phase(TR("Receiving", "Получение данных"));
     return size * count;
 }
+/* PSPDEV's curl can replay an unanswered POST on a new socket. With a single
+ * cached connection, reject that socket once any request bytes went out.
+ * A stale socket detected before the send can still be replaced. */
+static int move_socket(void *opaque, curl_socket_t fd, curlsocktype purpose) {
+    (void)fd;
+    (void)purpose;
+    long sent = 0;
+    if (curl_easy_getinfo((CURL *)opaque, CURLINFO_REQUEST_SIZE, &sent) != CURLE_OK || sent) {
+        timing_note("move replay blocked; reconciling from game stream");
+        return CURL_SOCKOPT_ERROR;
+    }
+    return CURL_SOCKOPT_OK;
+}
 static void post_form(CURL *curl, const char *form) {
-    /* PSPDEV's curl can replay a POST on a reused connection if the server
-     * applies the action then closes without a response. Keep TLS session
-     * caching, but never start a non-idempotent request on a reused socket. */
+    /* Creation, sign-in and non-move actions always start on fresh sockets. */
     curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, form);
 }
@@ -474,7 +496,12 @@ static int request(const char *path, const char *post, Response *response) {
             curl_easy_setopt(curl, CURLOPT_DEBUGDATA, log);
         }
     }
-    if (post)
+    int board_command = !strncmp(path, "/api/board/game/", 16);
+    if (post && board_command && strstr(path, "/move/")) {
+        curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, move_socket);
+        curl_easy_setopt(curl, CURLOPT_SOCKOPTDATA, curl);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post);
+    } else if (post)
         post_form(curl, post);
     unsigned int started = now();
     request_started_at = started;
@@ -500,8 +527,7 @@ static int request(const char *path, const char *post, Response *response) {
     state_unlock();
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    trace_transfer(curl, !strncmp(path, "/api/board/game/", 16) ? "board-command" : path, result,
-                   started);
+    trace_transfer(curl, board_command ? "board-command" : path, result, started);
     if (result == CURLE_PEER_FAILED_VERIFICATION) {
         FILE *verify_log = diagnostics ? fopen("tls-verify.log", "ab") : NULL;
         if (verify_log) {
@@ -643,8 +669,16 @@ static size_t stream_receive(char *ptr, size_t size, size_t nmemb, void *opaque)
                         (app.pending == CMD_MOVE && app.pos.ply > move_ply) ||
                         (app.pending == CMD_DRAW && app.pos.draw_offer == app.current.color) ||
                         (app.pending == CMD_DECLINE && !app.pos.draw_offer)) {
+                        if (app.pending == CMD_MOVE && app.pos.ply <= move_ply && !app.pos.ended)
+                            strcpy(app.message,
+                                   pending_rejected
+                                       ? TR("Lichess rejected the move.", "Lichess отклонил ход.")
+                                       : TR("Move not confirmed. Check the board.",
+                                            "Ход не подтверждён. Проверьте доску."));
+                        else
+                            app.message[0] = 0;
                         app.pending = 0;
-                        app.message[0] = 0;
+                        pending_rejected = 0;
                     }
                     retry_delay = 2;
                 } else if (result < 0) {
@@ -964,26 +998,27 @@ static void maintain_search(Response *response) {
     }
 }
 
+static void start_log(const char *path, const char *previous, const char *description) {
+    FILE *file = fopen(path, "rb");
+    if (file) {
+        fclose(file);
+        remove(previous);
+        rename(path, previous);
+    }
+    /* If the card cannot rename the old file, append instead of truncating it. */
+    file = fopen(path, "ab");
+    if (file) {
+        fprintf(file, "PSP Lichess " APP_VERSION " %s\n", description);
+        fclose(file);
+    }
+}
 static void log_session(void) {
     if (!diagnostics)
         return;
-    FILE *file = fopen("net-init.log", "wb");
-    if (file) {
-        fputs("PSP Lichess " APP_VERSION " network diagnostics; no credentials\n", file);
-        fclose(file);
-    }
-    file = fopen("tls-verify.log", "wb");
-    if (file) {
-        fputs("PSP Lichess " APP_VERSION ": RTC and public certificate diagnostics\n", file);
-        fclose(file);
-    }
-    file = fopen("request-timing.log", "wb");
-    if (file) {
-        fputs("PSP Lichess " APP_VERSION
-              " transfer timings (seconds); no credentials, bodies or game IDs\n",
-              file);
-        fclose(file);
-    }
+    start_log("net-init.log", "net-init.old.log", "network diagnostics; no credentials");
+    start_log("tls-verify.log", "tls-verify.old.log", "RTC and public certificate diagnostics");
+    start_log("request-timing.log", "request-timing.old.log",
+              "transfer timings (seconds); no credentials, bodies or game IDs");
     net_log("worker started", 0);
 }
 
@@ -1038,6 +1073,14 @@ static void board_action(const Command *command, Response *response) {
         snprintf(path, sizeof(path), "/api/board/game/%s/%s", game_id, action);
     }
     int result = request(path, "", response);
+    pending_rejected = command->type == CMD_MOVE && result == -400;
+    if (pending_rejected) {
+        timing_note("move HTTP 400; reconciling from game stream");
+        /* Discard the suspect connection. Only the player can submit another move. */
+        curl_easy_cleanup(request_session);
+        request_session = NULL;
+        result = 0;
+    }
     if (result < 0 || !due(cooldown))
         return;
     /* A lost response is ambiguous. Reconcile from a fresh gameFull, never
@@ -1315,6 +1358,7 @@ static int network_thread(SceSize args, void *argp) {
         if (stream || events || seek) {
             int active;
             if (curl_multi_perform(multi, &active) != CURLM_OK) {
+                timing_note("curl_multi_perform failed; closing stream");
                 close_stream();
                 retry_at = now() + 3000;
                 if (seeking)
@@ -1383,6 +1427,7 @@ static int network_thread(SceSize args, void *argp) {
                 }
             }
             if (stream && now() - game_activity > 45000) {
+                timing_note("game-stream idle 45 s; reconnecting");
                 close_stream();
                 retry_at = now() + 2000;
                 message(TR("Stream timed out. Reconnecting...",
