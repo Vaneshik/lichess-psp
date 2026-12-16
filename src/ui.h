@@ -62,8 +62,7 @@ typedef struct {
     Action confirm;
     GameOptions options;
     int theme, show_targets, auto_flip, sound, circle_confirm, twelve_hour;
-    int tab, tab_step, row_step;
-    unsigned int menu_at;
+    int tab;
 } UI;
 extern UI ui;
 int menu_items(const AppState *s, MenuItem *items);

@@ -8,7 +8,8 @@
 
 #define SIDE_X 272
 #define MID_X 376
-#define ACTIVE_MOVE RGB(45, 77, 111)
+#define FOCUS RGB(74, 49, 31)
+#define ACTIVE_MOVE RGB(45, 70, 92)
 
 static const struct {
     const char *en, *ru;
@@ -27,43 +28,40 @@ static const char *speed(int minutes, int increment) {
         return TR("Blitz", "Блиц");
     return seconds < 1500 ? TR("Rapid", "Рапид") : TR("Classical", "Классика");
 }
-static Icon physical_button(Icon symbol) {
+static void button_icon(int x, int y, Icon symbol) {
     if (ui.circle_confirm && (symbol == CROSS || symbol == CIRCLE))
-        return symbol == CROSS ? CIRCLE : CROSS;
-    return symbol;
+        symbol = symbol == CROSS ? CIRCLE : CROSS;
+    uint32_t color = symbol == CROSS      ? RGB(143, 196, 252)
+                     : symbol == CIRCLE   ? RED
+                     : symbol == SQUARE   ? RGB(239, 167, 209)
+                     : symbol == TRIANGLE ? GREEN
+                                          : MUTED;
+    icon(x, y, symbol, color);
 }
 static int button(int x, int y, Icon symbol, const char *label) {
-    icon(x, y, physical_button(symbol), FG);
-    text(x + 21, y - 1, BODY, FG, label);
-    return x + 21 + width(BODY, label) + 18;
+    button_icon(x, y, symbol);
+    Font font = ui.view == HOME ? SMALL : BODY;
+    int start = x + (font == SMALL ? 18 : 21);
+    text(start, y + (font == SMALL ? 1 : -1), font, FG, label);
+    return start + width(font, label) + (font == SMALL ? 9 : 16);
 }
 static void keycap(int x, int y, const char *key, const char *label) {
     int w = width(SMALL, key) + 8;
     box(x, y, w, 16, LINE);
     text(x + 4, y + 1, SMALL, FG, key);
-    text(x + w + 6, y - 1, BODY, FG, label);
+    text(x + w + 6, y + (ui.view == HOME ? 1 : -1), ui.view == HOME ? SMALL : BODY, MUTED, label);
 }
 static void footer(int x) {
-    shade(x, 239, 480 - x, 1, FG, 84);
-    shade(x, 240, 480 - x, 32, RGB(3, 10, 20), ui.view == CONFIRM ? 225 : 125);
-}
-static void backdrop(void) {
-    wallpaper();
-    shade(0, 0, 480, 272, RGB(6, 14, 27), 135);
+    rect(x, 239, 480 - x, 1, LINE);
+    rect(x, 240, 480 - x, 32, BG);
 }
 static void heading(const char *title) {
-    backdrop();
-    shade(0, 0, 480, 37, BG, 115);
-    text(18, 8, TITLE, FG, title);
-    shade(0, 37, 480, 1, FG, 108);
+    text(17, 7, TITLE, FG, title);
+    rect(0, 37, 480, 1, LINE);
 }
 static void focus_row(int x, int y, int w, int h) {
-    for (int i = 0; i < h; ++i)
-        shade(x, y + i, w, 1, FG, i == 0 || i == h - 1 ? 144 : 32 + (h - i) * 42 / h);
-}
-static void shadow(int x, int y, Font font, uint32_t color, const char *s) {
-    text(x + 1, y + 1, font, RGB(12, 38, 72), s);
-    text(x, y, font, color, s);
+    rect(x, y, w, h, FOCUS);
+    rect(x, y, 3, h, ORANGE);
 }
 static int rate_limit(const AppState *s) {
     int delta = (int)(s->cooldown_until - ui.now);
@@ -135,50 +133,34 @@ int menu_items(const AppState *s, MenuItem *items) {
 static const char *caption(Action action) {
     switch (action) {
     case START_LOCAL:
-        return TR("Play offline on one PSP", "Играйте вдвоём без интернета");
+        return TR("Offline on one PSP", "Без часов и интернета");
     case CONNECT:
-        return access_token[0]
-                   ? TR("Use your saved login", "Использовать сохранённый вход")
-                   : TR("Scan a QR code with your phone", "Войдите по QR-коду с телефона");
-    case NEW_GAME:
-        return TR("Find a player on Lichess", "Игра с соперником на Lichess");
-    case PLAY_AI:
-        return TR("Choose a level from 1 to 8", "Выберите уровень от 1 до 8");
+        return access_token[0] ? TR("Use your saved login", "Сохранённый аккаунт")
+                               : TR("Scan with your phone", "По QR-коду с телефона");
     case LIST:
-        return TR("Resume a game in progress", "Вернитесь к текущей партии");
+        return TR("Resume a game", "Продолжить партию");
     case CONFIGURE:
-        return TR("Board, move markers, sound and Wi-Fi", "Доска, подсказки, звук и Wi-Fi");
+        return TR("Board, sound and Wi-Fi", "Доска, звук и Wi-Fi");
     case CHANGE_LANGUAGE:
         return TR("English", "Русский");
     case CHECK_NETWORK:
-        return TR("Check Wi-Fi and access to Lichess", "Проверить Wi-Fi и доступ к Lichess");
+        return TR("Wi-Fi and lichess.org", "Wi-Fi и lichess.org");
     case FILE_LOGIN:
-        return TR("Set up a personal token", "Настроить вход по токену");
+        return TR("Use a personal token", "По личному токену");
     case SIGN_OUT:
-        return TR("End this session on your PSP", "Завершить сеанс на этой PSP");
+        return TR("On this PSP only", "Только на этой PSP");
     case GUIDE:
-        return TR("Learn the buttons and shortcuts", "Кнопки и быстрые действия");
+        return TR("Buttons and shortcuts", "Кнопки и подсказки");
     case INFO:
         return TR("Version and downloads", "Версия и загрузки");
     default:
         return "";
     }
 }
-static void system_bar(const AppState *s) {
+static void home_header(void) {
+    knight(282, 7);
+    text(322, 6, DISPLAY, FG, "lichess");
     ScePspDateTime time;
-    int right_edge = 464;
-    int battery = scePowerGetBatteryLifePercent();
-    if (battery >= 0 && battery <= 100) {
-        int x = right_edge - 22;
-        rect(x, 13, 20, 1, FG);
-        rect(x, 22, 20, 1, FG);
-        rect(x, 14, 1, 8, FG);
-        rect(x + 19, 14, 1, 8, FG);
-        rect(x + 20, 16, 2, 4, FG);
-        for (int i = 0; i < 3 && i * 100 < battery * 3; ++i)
-            rect(x + 2 + 6 * i, 15, 4, 6, battery <= 15 ? RED : FG);
-        right_edge = x - 10;
-    }
     if (!sceRtcGetCurrentClockLocalTime(&time)) {
         char label[16];
         if (ui.twelve_hour)
@@ -186,77 +168,60 @@ static void system_bar(const AppState *s) {
                      time.hour >= 12 ? "PM" : "AM");
         else
             snprintf(label, sizeof(label), "%02u:%02u", (unsigned)time.hour, (unsigned)time.minute);
-        right_edge -= width(BODY, label);
-        shadow(right_edge, 9, BODY, FG, label);
-        right_edge -= 18;
+        right(468, 8, SMALL, MUTED, label);
     }
-    if (s->connected) {
-        int x = right_edge - width(BODY, s->account);
-        if (x < 132)
-            x = 132;
-        icon(x - 22, 10, WIFI, FG);
-        fit(x, 9, right_edge - x, BODY, FG, s->account);
+    int battery = scePowerGetBatteryLifePercent();
+    if (battery >= 0 && battery <= 100) {
+        rect(446, 26, 20, 10, DIM);
+        rect(447, 27, 18, 8, BG);
+        rect(466, 29, 2, 4, DIM);
+        for (int i = 0; i < 3 && i * 100 < battery * 3; ++i)
+            rect(448 + 6 * i, 28, 4, 6, battery <= 15 ? RED : MUTED);
     }
-    shadow(16, 8, ITEM, FG, "Lichess PSP");
 }
 static void home_menu(const AppState *s) {
-    static const char *const titles[][2] = {
-        {"Settings", "Настройки"}, {"Game", "Игра"}, {"Network", "Сеть"}, {"Help", "Справка"}};
-    wallpaper();
-    system_bar(s);
-    const int axis = 126, spacing = 86;
-    unsigned elapsed = ui.now - ui.menu_at;
-    int rest = elapsed < 145 ? (145 - (int)elapsed) * (145 - (int)elapsed) * 256 / (145 * 145) : 0;
-    int shift = ui.tab_step * rest;
-    for (int y = -38; y <= 38; ++y)
-        for (int x = -38; x <= 38; ++x) {
-            int light = 38 * 38 - x * x - y * y;
-            if (light > 0)
-                blend(axis + x, 57 + y, RGB(169, 220, 255), light * light / 26000);
-        }
-    for (int col = -2; col <= 3; ++col) {
-        int pos = 256 * col + shift;
-        if (pos <= -512 || pos >= 768)
-            continue;
-        int fade = pos < -256 ? pos + 512 : pos > 512 ? 768 - pos : 256;
-        int weight = 256 - (pos < 0 ? -pos : pos);
-        if (weight < 0)
-            weight = 0;
-        int id = (ui.tab + col + TAB_COUNT) % TAB_COUNT;
-        category(axis + pos * spacing / 256, 57, id, 32 + 16 * weight / 256,
-                 (150 + 105 * weight / 256) * fade / 256);
+    home_header();
+    const char *tabs[] = {TR("Settings", "Настройки"), TR("Play", "Игра"), TR("Network", "Сеть"),
+                          TR("Help", "Справка")};
+    int x = 294, space = 480 - x;
+    for (int i = 0; i < TAB_COUNT; ++i)
+        space -= width(SMALL, tabs[i]);
+    rect(SIDE_X, 49, 208, 30, PANEL);
+    icon(277, 56, ARROWS, DIM);
+    for (int i = 0; i < TAB_COUNT; ++i) {
+        int w = width(SMALL, tabs[i]) + space / TAB_COUNT + (i < space % TAB_COUNT);
+        center(x + w / 2, 56, SMALL, i == ui.tab ? ORANGE : MUTED, tabs[i]);
+        if (i == ui.tab)
+            rect(x, 77, w, 2, ORANGE);
+        x += w;
     }
-    const char *title = titles[ui.tab][russian];
-    shadow(axis - width(BODY, title) / 2, 80, BODY, FG, title);
+
     MenuItem items[8];
     int count = menu_items(s, items);
-    int line = count > 3 ? 29 : 36;
-    int y = count > 3 ? 99 : 106;
-    for (int i = 0; i < count; ++i) {
-        int focus = i == ui.index;
-        int weight = focus ? 256 : 0;
-        if (ui.row_step) {
-            if (focus)
-                weight -= rest;
-            else if (i == ui.index - ui.row_step)
-                weight = rest;
-        }
-        int h = line + 19 * weight / 256;
-        int dx = ui.tab_step * rest / 14;
-        int cy = y + h / 2;
-        menu_icon(axis + dx, cy, items[i].icon, 22 + 10 * weight / 256, 170 + 85 * weight / 256);
-        shadow(axis + 32 + dx, cy - (focus ? 22 : 11), focus ? TITLE : ITEM,
-               focus ? FG : RGB(218, 231, 247), items[i].label);
-        if (focus && weight >= 128)
-            shadow(axis + 33 + dx, cy + 6, BODY, FG, caption(items[i].action));
-        y += h;
+    int compact = ui.tab == TAB_GAME && s->connected;
+    int height = compact ? 32 : count == 3 ? 50 : 62;
+    int top = compact ? 108 : 79 + (160 - height * count) / 2;
+    if (compact) {
+        icon(285, 86, WIFI, GREEN);
+        fit(309, 85, 160, BODY, GREEN, s->account);
     }
-    footer(0);
-    int x = button(17, 248, ARROWS, TR("Category", "Раздел"));
-    x = button(x, 248, CROSS, TR("Enter", "Выбрать"));
+    for (int i = 0; i < count; ++i) {
+        MenuItem item = items[i];
+        int focus = i == ui.index;
+        int y = top + height / 2;
+        if (focus)
+            focus_row(SIDE_X, top, 208, height);
+        icon(285, y - 8, item.icon, focus ? ORANGE : MUTED);
+        text(310, y - (compact ? 10 : 20), ITEM, focus || !compact ? FG : MUTED, item.label);
+        if (!compact)
+            text(310, y + 2, BODY, MUTED, caption(item.action));
+        top += height;
+    }
+    footer(SIDE_X);
+    x = button(280, 248, CROSS, TR("OK", "ОК"));
     button(x, 248, CIRCLE, ui.tab == TAB_GAME ? TR("Exit", "Выход") : TR("Back", "Назад"));
-    keycap(460 - width(BODY, TR("Русский", "English")) - width(SMALL, "SELECT") - 14, 248, "SELECT",
-           TR("Русский", "English"));
+    const char *language = TR("Русский", "English");
+    keycap(472 - width(SMALL, language) - width(SMALL, "SELECT") - 14, 248, "SELECT", language);
 }
 static void pause_menu(const AppState *s) {
     if (!ui.local && s->pos.valid && s->pos.initial_ms > 0)
@@ -275,7 +240,7 @@ static void pause_menu(const AppState *s) {
         }
         if (focus)
             focus_row(SIDE_X, top, 208, 27);
-        icon(285, top + 6, item.icon, focus ? FG : MUTED);
+        icon(285, top + 6, item.icon, focus ? ORANGE : MUTED);
         text(310, top + 3, ITEM, focus ? FG : MUTED, item.label);
         top += 27;
     }
@@ -309,7 +274,7 @@ static void setup(void) {
     for (int i = 0; i < 3; ++i) {
         char number[3] = {(char)('1' + i), '.', 0};
         int y = 52 + i * 58;
-        text(186, y, ITEM, GOLD, number);
+        text(186, y, ITEM, ORANGE, number);
         wrap(207, y + 1, 257, 3, FG, steps[i]);
     }
     center(92, 209, SMALL, MUTED, "lichess.org/account/oauth/token");
@@ -321,7 +286,8 @@ static void controls(void) {
     heading(TR("Controls", "Управление"));
     const char *keys[] = {TR("D-pad", "Крестовина"), "START", "SELECT", "L / R"};
     const char *actions[] = {
-        TR("Move the cursor or change an option", "Двигать курсор или менять настройку"),
+        TR("Move the cursor, switch tabs or change an option",
+           "Двигать курсор, менять вкладку или настройку"),
         TR("Choose a piece, then a square", "Выбрать фигуру, затем поле для хода"),
         TR("Deselect, cancel or go back", "Снять выделение или вернуться назад"),
         TR("Show current online games", "Открыть текущие партии на Lichess"),
@@ -334,7 +300,7 @@ static void controls(void) {
     for (int i = 0; i < 8; ++i) {
         int y = 43 + i * 20;
         if (i > 0 && i < 5)
-            icon(47, y, physical_button(CROSS + i - 1), FG);
+            button_icon(47, y, CROSS + i - 1);
         else
             center(56, y, BODY, FG, keys[i ? i - 4 : 0]);
         text(111, y, BODY, MUTED, actions[i]);
@@ -348,14 +314,9 @@ static void controls(void) {
 }
 
 static void choice(int x, int y, int w, int h, int picked, int focus) {
-    if (!picked)
-        return;
-    if (focus)
-        focus_row(x, y, w, h);
-    else {
-        shade(x, y, w, h, BLUE, 30);
-        shade(x + 5, y + h - 2, w - 10, 1, BLUE, 175);
-    }
+    rect(x, y, w, h, picked ? (focus ? FOCUS : ACTIVE_MOVE) : PANEL);
+    if (picked)
+        rect(x, y + h - 3, w, 3, focus ? ORANGE : BLUE);
 }
 static void options(void) {
     const GameOptions *o = &ui.options;
@@ -371,17 +332,16 @@ static void options(void) {
         snprintf(info, sizeof(info), TR("%d minutes, no increment", "%d минут без добавления"),
                  clock->minutes);
     right(462, 13, BODY, MUTED, info);
-    shade(0, 49, 480, 63, BG, 98);
     for (int i = 0; i < CLOCK_PRESET_COUNT; ++i) {
         const ClockPreset *preset = &clock_presets[i];
-        int x = 14 + 114 * i;
-        choice(x, 49, 110, 63, o->clock == i, ui.index == CLOCK_TYPE);
+        int x = 16 + 114 * i;
+        choice(x, 47, 106, 65, o->clock == i, ui.index == CLOCK_TYPE);
         snprintf(info, sizeof(info), "%d + %d", preset->minutes, preset->increment);
-        center(x + 55, 55, TITLE, o->clock == i ? FG : MUTED, info);
-        center(x + 55, 82, BODY, o->clock == i ? FG : DIM,
+        center(x + 53, 53, TITLE, o->clock == i ? FG : MUTED, info);
+        center(x + 53, 81, BODY, o->clock == i ? FG : DIM,
                speed(preset->minutes, preset->increment));
     }
-    text(18, 137, ITEM, ui.index == STRENGTH ? FG : MUTED,
+    text(17, 133, ITEM, ui.index == STRENGTH ? ORANGE : MUTED,
          ai ? TR("Level", "Уровень") : TR("Mode", "Режим"));
     for (int i = 0; i < (ai ? 8 : 2); ++i) {
         int step = ai ? 45 : 180;
@@ -391,23 +351,22 @@ static void options(void) {
         const char *label = ai  ? level
                             : i ? TR("Rated", "Рейтинговая")
                                 : TR("Casual", "Без рейтинга");
-        choice(x, 127, step - 5, 39, selected, ui.index == STRENGTH);
-        center(x + (step - 5) / 2, 136, ITEM, selected ? FG : MUTED, label);
+        choice(x, 123, step - 5, 40, selected, ui.index == STRENGTH);
+        center(x + (step - 5) / 2, 132, ITEM, selected ? FG : MUTED, label);
     }
-    shade(17, 173, 446, 1, FG, 49);
-    text(18, 192, ITEM, ui.index == SIDE ? FG : MUTED, TR("Color", "Цвет"));
+    text(17, 188, ITEM, ui.index == SIDE ? ORANGE : MUTED, TR("Color", "Цвет"));
     for (int i = 0; i < 3; ++i) {
         int x = 109 + i * 120;
-        choice(x, 181, 115, 42, o->color == i, ui.index == SIDE);
+        choice(x, 175, 115, 44, o->color == i, ui.index == SIDE);
         int left = x + (115 - width(ITEM, side_name(i)) - 22) / 2;
         if (!i)
-            icon(left, 194, SHUFFLE, MUTED);
+            icon(left, 188, SHUFFLE, MUTED);
         else
-            small_piece(left, 194, i == 1 ? 'K' : 'k');
-        text(left + 22, 192, ITEM, o->color == i ? FG : MUTED, side_name(i));
+            small_piece(left, 188, i == 1 ? 'K' : 'k');
+        text(left + 22, 186, ITEM, o->color == i ? FG : MUTED, side_name(i));
     }
     footer(0);
-    int x = button(18, 248, ARROWS, TR("Change", "Изменить"));
+    int x = button(17, 248, ARROWS, TR("Change", "Изменить"));
     x = button(x, 248, CROSS, TR("Continue", "Далее"));
     button(x, 248, CIRCLE, TR("Back", "Назад"));
 }
@@ -423,14 +382,18 @@ static void settings(const AppState *s) {
         if (focus)
             focus_row(SIDE_X, y, 208, 32);
         text(282, y + 7, BODY, focus ? FG : MUTED, items[i]);
-        char profile[12];
-        snprintf(profile, sizeof(profile), "%d", wifi_profile);
-        int on = i == TARGETS ? ui.show_targets : i == AUTO_FLIP ? ui.auto_flip : ui.sound;
-        const char *value = i == THEME     ? TR(themes[ui.theme].en, themes[ui.theme].ru)
-                            : i == PROFILE ? profile
-                            : on           ? TR("On", "Вкл.")
-                                           : TR("Off", "Выкл.");
-        right(469, y + 7, BODY, focus ? FG : BLUE, value);
+        if (i == THEME) {
+            right(469, y + 7, BODY, focus ? ORANGE : FG,
+                  TR(themes[ui.theme].en, themes[ui.theme].ru));
+        } else if (i == PROFILE) {
+            char profile[12];
+            snprintf(profile, sizeof(profile), "%d", wifi_profile);
+            right(469, y + 7, BODY, focus ? ORANGE : FG, profile);
+        } else {
+            int on = i == TARGETS ? ui.show_targets : i == AUTO_FLIP ? ui.auto_flip : ui.sound;
+            box(439, y + 9, 30, 14, on ? RGB(93, 141, 38) : LINE);
+            box(on ? 456 : 441, y + 11, 11, 10, FG);
+        }
     }
     if (playing && !ui.local && s->pos.initial_ms > 0)
         game_clocks(s, 191);
@@ -455,15 +418,8 @@ static void about(void) {
     button(17, 248, CIRCLE, TR("Back", "Назад"));
 }
 
-static void dialog(int top, int bottom) {
-    shade(0, top, 480, bottom - top, RGB(12, 18, 28), 222);
-    shade(0, top, 480, 1, FG, 190);
-    shade(0, bottom - 1, 480, 1, FG, 190);
-}
 static void confirmation(const AppState *s) {
     int active = !ui.local && s->pos.valid && !s->pos.ended;
-    if (ui.confirm == NEW_GAME || !s->pos.valid || s->pos.ended)
-        wallpaper();
     shade(0, 0, 480, 272, BG, 104);
     if (active && s->pos.initial_ms > 0)
         game_clocks(s, 8);
@@ -539,11 +495,13 @@ static void confirmation(const AppState *s) {
                                : TR("Return to the PSP home menu.", "Вернуться в меню PSP.");
         break;
     }
-    dialog(49, 210);
+    shade(0, 49, 480, 161, PANEL, 243);
+    rect(0, 49, 480, 1, DIM);
+    rect(0, 209, 480, 1, DIM);
     center(240, 67, TITLE, FG, title);
     center(240, 105, ITEM, MUTED, description);
     if (rated)
-        center(240, 132, BODY, GOLD,
+        center(240, 132, BODY, ORANGE,
                TR("This game will affect your rating.", "Эта партия повлияет на ваш рейтинг."));
     if (alternative) {
         button(114, 161, CROSS,
@@ -554,7 +512,7 @@ static void confirmation(const AppState *s) {
         int y = rated ? 160 : 147;
         for (int i = 0; i < 2; ++i) {
             if (i == ui.index)
-                focus_row(137 + i * 112, y, 94, 30);
+                box(137 + i * 112, y, 94, 30, ACTIVE_MOVE);
             center(184 + i * 112, y + 5, ITEM, i == ui.index ? FG : MUTED,
                    i == 0 ? TR("Yes", "Да") : TR("No", "Нет"));
         }
@@ -569,7 +527,6 @@ static void confirmation(const AppState *s) {
     }
 }
 static void phone_sign_in(const LoginPrompt *login) {
-    backdrop();
     qr_code(login->qr, 121, 119, 225);
     text(249, 12, TITLE, FG, TR("Sign in to Lichess", "Вход в Lichess"));
     wrap(250, 50, 215, 3, FG,
@@ -629,7 +586,7 @@ static void network_status(const AppState *s) {
         if (rate_limit(s)) {
             snprintf(buf, sizeof(buf), TR("Try again in %d s", "Можно повторить через %d с"),
                      rate_limit(s));
-            text(26, 191, ITEM, GOLD, buf);
+            text(26, 191, ITEM, ORANGE, buf);
         }
         footer(0);
         int x = 17;
@@ -669,8 +626,7 @@ static void network_status(const AppState *s) {
     }
     unsigned int elapsed = (ui.now - ui.started) / 1000;
     snprintf(buf, sizeof(buf), "%02u:%02u", elapsed / 60, elapsed % 60);
-    wallpaper();
-    dialog(42, 221);
+    knight(222, 11);
     center(240, 58, TITLE, FG, title);
     center(240, 89, DISPLAY, FG, buf);
     rect(132, 131, 216, 3, LINE);
@@ -844,7 +800,7 @@ static void current_games(const AppState *s) {
     if (s->game_count < 4)
         button(285, 209, SQUARE, TR("Refresh list", "Обновить список"));
     else
-        icon(454, 248, SQUARE, MUTED);
+        button_icon(454, 248, SQUARE);
 }
 static int clock_label(char *buf, const AppState *s, char side) {
     const Position *p = &s->pos;
@@ -1081,13 +1037,13 @@ static void game(const AppState *s) {
     if (!ui.local && !s->live && !message[0])
         message = TR("Reconnecting…", "Восстанавливаем соединение…");
     if (*message)
-        wrap(283, top + 29, 186, rows, GOLD, message);
+        wrap(283, top + 29, 186, rows, ORANGE, message);
     else if (p->expiration_ms > 0) {
         unsigned int age = ui.now - s->clock_at;
         unsigned int max = p->expiration_ms;
         snprintf(buf, sizeof(buf), TR("First move in %u s", "На первый ход %u с"),
                  age < max ? (max - age + 999) / 1000 : 0);
-        center(MID_X, top + 38, ITEM, GOLD, buf);
+        center(MID_X, top + 38, ITEM, ORANGE, buf);
     } else if (p->ply && p->ply <= REVIEW_PLIES) {
         move_table(p, p->ply, top + 23, rows);
     } else if (p->ply) {
@@ -1108,13 +1064,13 @@ static void game(const AppState *s) {
     int reply = 0;
     if (!ui.local && !s->live) {
         status = TR("Reconnecting…", "Подключение…");
-        color = GOLD;
+        color = ORANGE;
     } else if (!ui.local && (s->busy || s->pending)) {
         status = TR("Waiting for Lichess…", "Ждём ответ Lichess…");
         color = MUTED;
     } else if (event && p->draw_offer && p->draw_offer != s->current.color) {
         status = TR("Draw offered", "Предложена ничья");
-        color = GOLD;
+        color = ORANGE;
         reply = 1;
     } else if (ui.selected >= 0) {
         snprintf(buf, sizeof(buf), "%c%d  –  %c%d", 'a' + ui.selected % 8, 1 + ui.selected / 8,
@@ -1126,7 +1082,7 @@ static void game(const AppState *s) {
         color = FG;
     } else if (event && p->opponent_gone) {
         status = TR("Opponent left", "Соперник вышел");
-        color = GOLD;
+        color = ORANGE;
         if (claim_available(s, ui.now))
             reply = 2;
         else if (p->claim_seconds >= 0) {
@@ -1187,6 +1143,7 @@ void render(const AppState *s) {
     rect(0, 0, 480, 272, BG);
     switch (ui.view) {
     case HOME:
+        board_preview();
         home_menu(s);
         break;
     case SETUP:
@@ -1222,6 +1179,10 @@ void render(const AppState *s) {
     case CONFIRM:
         if (s->pos.valid && !s->pos.ended)
             board(&s->pos, ui.flipped);
+        else if (ui.confirm != NEW_GAME) {
+            board_preview();
+            home_header();
+        }
         confirmation(s);
         break;
     case BOARD:

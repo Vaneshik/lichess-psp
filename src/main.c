@@ -161,7 +161,6 @@ static void show(View view, int index) {
     ui.view = view;
     ui.index = index;
     ui.hint_until = 0;
-    ui.tab_step = ui.row_step = 0;
     if (view != PROMOTE)
         deselect();
 }
@@ -331,8 +330,6 @@ static void menu_input(unsigned int key, const AppState *s) {
         int step = key & PSP_CTRL_LEFT ? -1 : 1;
         ui.tab = (ui.tab + step + TAB_COUNT) % TAB_COUNT;
         show(HOME, 0);
-        ui.tab_step = step;
-        ui.menu_at = ui.now;
         sound(MENU_TONE);
         return;
     }
@@ -353,12 +350,8 @@ static void menu_input(unsigned int key, const AppState *s) {
     int count = menu_items(s, items);
     int previous = ui.index;
     navigate(key, count);
-    if (ui.view == HOME && ui.index != previous) {
-        ui.tab_step = 0;
-        ui.row_step = ui.index - previous;
-        ui.menu_at = ui.now;
+    if (ui.view == HOME && ui.index != previous)
         sound(MENU_TONE);
-    }
     if (ui.view == PAUSE && (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START))) {
         show(BOARD, 0);
         return;
@@ -803,8 +796,7 @@ int main(int argc, char **argv) {
             snapshot.pos = local_game.pos;
         int animated =
             (ui.view == WAITING && !snapshot.login.address[0] && !snapshot.login.username[0]) ||
-            ui.view == SEARCH || ui.now - ui.moved_at < 160 ||
-            (ui.view == HOME && ui.now - ui.menu_at < 175);
+            ui.view == SEARCH || ui.now - ui.moved_at < 160;
         int timed = (!ui.local && !snapshot.pos.ended &&
                      (ui.view == BOARD ||
                       (snapshot.pos.valid &&

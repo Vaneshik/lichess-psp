@@ -20,7 +20,7 @@ HOST_CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Werror
 ifneq ($(MAKECMDGOALS),test)
 PSPSDK := $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
-src/assets.o: assets/knight.png assets/pieces.png assets/icons.png assets/roboto.bin assets/cover.png assets/categories.png
+src/assets.o: assets/knight.png assets/pieces.png assets/icons.png assets/roboto.bin
 EBOOT.PBP: $(PSP_EBOOT_ICON) $(PSP_EBOOT_PIC1)
 -include $(OBJS:.o=.d)
 endif

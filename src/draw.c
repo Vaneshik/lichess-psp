@@ -7,9 +7,7 @@
 
 /* Blend in cached RAM and copy once to the idle display buffer. */
 static uint32_t canvas[512 * 272] __attribute__((aligned(64)));
-static uint32_t mark[36 * 36], pieces[204 * 100], icons[768 * 32];
-static uint32_t backdrop[480 * 272], tabs[192 * 48];
-extern const unsigned char cover_png[], cover_end[], categories_png[], categories_end[];
+static uint32_t mark[36 * 36], pieces[204 * 100], icons[384 * 16];
 extern const unsigned char knight_png[], knight_end[], pieces_png[], pieces_end[], icons_png[],
     icons_end[];
 extern const uint32_t font_data[];
@@ -28,15 +26,9 @@ static int decode(const unsigned char *start, const unsigned char *end, uint32_t
 }
 int draw_init(void) {
     pspDebugScreenInit();
-    return decode(cover_png, cover_end, backdrop, 480, 272) &&
-           decode(categories_png, categories_end, tabs, 192, 48) &&
-           decode(knight_png, knight_end, mark, 36, 36) &&
+    return decode(knight_png, knight_end, mark, 36, 36) &&
            decode(pieces_png, pieces_end, pieces, 204, 100) &&
-           decode(icons_png, icons_end, icons, 768, 32);
-}
-void wallpaper(void) {
-    for (int y = 0; y < 272; ++y)
-        memcpy(canvas + y * 512, backdrop + y * 480, 480 * sizeof(*canvas));
+           decode(icons_png, icons_end, icons, 384, 16);
 }
 void present(void) {
     static int frame = 1;
@@ -94,39 +86,8 @@ void shade(int x, int y, int w, int h, uint32_t color, unsigned int alpha) {
 }
 void icon(int x, int y, Icon symbol, uint32_t color) {
     for (int row = 0; row < 16; ++row)
-        for (int col = 0; col < 16; ++col) {
-            const uint32_t *p = icons + row * 2 * 768 + symbol * 32 + col * 2;
-            unsigned a = (p[0] >> 24) + (p[1] >> 24) + (p[768] >> 24) + (p[769] >> 24);
-            blend(x + col, y + row, color, (a + 2) / 4);
-        }
-}
-/* Scale a menu glyph about its centre as focus moves across the icon strip. */
-static void menu_glyph(int x, int y, const uint32_t *mask, int stride, int source, int size,
-                       int opacity) {
-    int scale = source * 256 / size;
-    for (int j = 0; j < size; ++j) {
-        int sy = (j * scale + scale / 2) - 128;
-        int dy = sy & 255;
-        const uint32_t *top = mask + (sy >> 8) * stride;
-        const uint32_t *bottom = (sy >> 8) + 1 < source ? top + stride : top;
-        for (int i = 0; i < size; ++i) {
-            int sx = (i * scale + scale / 2) - 128;
-            int dx = sx & 255;
-            int a = sx >> 8, b = a + 1 < source ? a + 1 : a;
-            int upper = (top[a] >> 24) * (256 - dx) + (top[b] >> 24) * dx;
-            int lower = (bottom[a] >> 24) * (256 - dx) + (bottom[b] >> 24) * dx;
-            int coverage = ((upper * (256 - dy) + lower * dy) >> 16) * opacity / 255;
-            int px = x + i - size / 2, py = y + j - size / 2;
-            blend(px + 1, py + 2, RGB(0, 10, 29), coverage / 2);
-            blend(px, py, FG, coverage);
-        }
-    }
-}
-void category(int x, int y, int index, int size, int opacity) {
-    menu_glyph(x, y, tabs + 48 * index, 192, 48, size, opacity);
-}
-void menu_icon(int x, int y, Icon symbol, int size, int opacity) {
-    menu_glyph(x, y, icons + 32 * symbol, 768, 32, size, opacity);
+        for (int col = 0; col < 16; ++col)
+            blend(x + col, y + row, color, icons[row * 384 + symbol * 16 + col] >> 24);
 }
 void knight(int x, int y) {
     for (int row = 0; row < 36; ++row)

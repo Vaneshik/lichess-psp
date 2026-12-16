@@ -23,15 +23,17 @@ test server and fictional players.
 2. Merge its `PSP` folder into the root of your memory card. Check that the
    executable is at `PSP/GAME/LICHESS/EBOOT.PBP`.
 3. Launch **Lichess PSP** from the Game menu on a PSP with custom firmware
-   supporting 6.60 homebrew. Choose **Game → Two players** to start immediately.
+   supporting 6.60 homebrew. Choose **Two players** on the **Play** tab to start.
 
 The app starts in **English** on every console unless you have saved a language
 choice. Press **SELECT** on the home screen or open **Settings → Language** to
 switch between English and Russian. Your choice is saved on the memory card.
 
-Use Left/Right for categories and Up/Down for items. **Game** starts or resumes
-play. **Network** handles sign-in, connection tests and sign-out. **Settings**
-has a live board preview. **Help** lists controls and the project page.
+Use Left/Right to switch tabs beside the board and Up/Down to select an item.
+**Play** starts or resumes a game. **Network** has connection tests and account
+options. **Settings** previews board colors. **Help** lists controls and the
+project page.
+
 The controls below use the Cross-to-confirm layout. If your PSP uses Circle to
 confirm, the controls and button hints swap Cross and Circle automatically.
 
@@ -56,9 +58,10 @@ Use a Wi-Fi-capable PSP-1000/2000/3000 or PSP Go with a compatible access point.
 
 1. Connect the PSP and phone to the same trusted private network. Save a
    connection in the PSP's Network Settings, enable WLAN and check the clock.
-2. Select **Network → Sign in to Lichess**. Scan the QR code with your phone within
-   three minutes. Sign in on **lichess.org** and check the PSP address and
-   the single permission to play games (`board:play`) before approving.
+2. Select **Sign in to Lichess** on the **Play** tab. Scan the QR code with
+   your phone within three minutes. Sign in on **lichess.org** and check the
+   PSP address and the single permission to play games (`board:play`) before
+   approving.
 3. Check your username on the PSP. Press **Cross** to remember it, **Square**
    to play for this session only, or **Circle** to cancel.
 
@@ -110,9 +113,9 @@ opening book, chat or friend-challenge interface.
 
 | Button | Action |
 | --- | --- |
-| D-pad | Move the cursor. In menus, Left/Right selects a category or option, and Up/Down selects a row. |
+| D-pad | Move the cursor. In menus, Left/Right selects a tab or option, and Up/Down selects a row. |
 | Cross | Pick a piece, choose a destination or confirm an action. |
-| Circle | Deselect, go back or cancel. From the Game category, open the exit prompt. |
+| Circle | Deselect, go back or cancel. From the Play tab, open the exit prompt. |
 | START | Open or close the game menu. |
 | SELECT | Switch language at home or flip the board in a game. |
 | Square | Refresh current online games or decline a draw in the reply dialog. |

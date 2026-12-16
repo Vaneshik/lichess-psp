@@ -68,8 +68,10 @@ again.
 - Switch the emulator's confirmation button to Circle. Check that Circle starts
   local play, selects a piece and confirms a move. Cross should deselect it.
   The home screen, help and confirmations should all show the swapped buttons.
-- From Game, use Left for Settings, Right for Network and Right twice for Help.
-  Back should return to Game. Check both 12-hour and 24-hour system clocks.
+- From Play, use Left for Settings, Right for Network and Right twice for Help.
+  Back should return to Play. Check that the whole board stays visible across
+  tabs, including after a theme change. Check both clock formats and confirm
+  that the exit and language hints fit in both languages.
 
 ## Phone sign-in
 
