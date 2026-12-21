@@ -73,6 +73,7 @@ int menu_items(const AppState *s, MenuItem *items) {
     int n = 0;
     MenuItem local = {START_LOCAL, LOCAL, TR("Two players", "Вдвоём на PSP")};
     MenuItem games = {LIST, GAMES, TR("My games", "Мои партии")};
+    MenuItem saved = {SAVED_GAMES, REWIND, TR("Saved games", "Сохранённые партии")};
     if (ui.view == PAUSE) {
         items[n++] = (MenuItem){RESUME, PLAY, TR("Resume game", "Продолжить")};
         if (ui.local) {
@@ -110,9 +111,11 @@ int menu_items(const AppState *s, MenuItem *items) {
             items[n++] = (MenuItem){PLAY_AI, COMPUTER, TR("Play the computer", "С компьютером")};
             items[n++] = games;
             items[n++] = local;
+            items[n++] = saved;
         } else {
             items[n++] = access_token[0] ? connect : local;
             items[n++] = access_token[0] ? local : connect;
+            items[n++] = saved;
         }
         break;
     case TAB_NETWORK:
@@ -139,6 +142,8 @@ static const char *caption(Action action) {
                                : TR("Scan with your phone", "По QR-коду с телефона");
     case LIST:
         return TR("Resume a game", "Продолжить партию");
+    case SAVED_GAMES:
+        return TR("Replay finished games", "Повтор прошлых партий");
     case CONFIGURE:
         return TR("Board, sound and Wi-Fi", "Доска, звук и Wi-Fi");
     case CHANGE_LANGUAGE:
@@ -199,7 +204,7 @@ static void home_menu(const AppState *s) {
     MenuItem items[8];
     int count = menu_items(s, items);
     int compact = ui.tab == TAB_GAME && s->connected;
-    int height = compact ? 32 : count == 3 ? 50 : 62;
+    int height = compact ? (count > 4 ? 26 : 32) : count == 3 ? 50 : 62;
     int top = compact ? 108 : 79 + (160 - height * count) / 2;
     if (compact) {
         icon(285, 86, WIFI, GREEN);
@@ -482,6 +487,11 @@ static void confirmation(const AppState *s) {
     case END_LOCAL:
         title = TR("Return to the main menu?", "Вернуться в главное меню?");
         description = TR("The current game will be lost.", "Текущая партия не сохранится.");
+        break;
+    case DELETE_SAVED:
+        title = TR("Delete this saved game?", "Удалить сохранённую партию?");
+        description = TR("It will be removed from the memory stick.",
+                         "Файл партии будет удалён с карты памяти.");
         break;
     case RESTART:
         title = TR("Start a new game?", "Начать новую партию?");
@@ -992,15 +1002,69 @@ static void review(const Position *game) {
     board(&frame, ui.flipped);
     char progress[30];
     snprintf(progress, sizeof(progress), "%d / %d", ui.index, game->ply);
-    text(284, 9, ITEM, FG, TR("Game review", "Просмотр"));
+    if (ui.replay) {
+        char names[72];
+        snprintf(names, sizeof(names), "%s - %s", game->white, game->black);
+        fit(284, 10, 130, BODY, FG, names);
+    } else
+        text(284, 9, ITEM, FG, TR("Game review", "Просмотр"));
     right(468, 11, BODY, MUTED, progress);
-    rect(272, 35, 208, 163, PANEL);
-    move_table(game, ui.index, 36, 8);
-    keycap(283, 210, "L / R", TR("Step", "Ход"));
-    button(355, 210, UP_DOWN, TR("First / last", "Начало / конец"));
+    rect(272, 35, 208, 143, PANEL);
+    move_table(game, ui.index, 36, 7);
+    keycap(283, 185, "L / R", TR("Step", "Ход"));
+    button(355, 185, UP_DOWN, TR("First / last", "Начало / конец"));
+    int x = button(283, 210, CROSS, ui.autoplay ? TR("Pause", "Пауза") : TR("Play", "Авто"));
+    if (!ui.replay)
+        button(x + 6, 210, SQUARE, ui.review_saved ? TR("Saved", "Сохранено") : TR("Save", "Сохранить"));
     footer(SIDE_X);
-    button(283, 248, CIRCLE, TR("Result", "Итог"));
+    button(283, 248, CIRCLE, ui.replay ? TR("Back", "Назад") : TR("Result", "Итог"));
     keycap(372, 248, "SELECT", TR("Flip", "Поворот"));
+}
+static void saved_games_screen(void) {
+    if (!saved_count) {
+        heading(TR("Saved games", "Сохранённые партии"));
+        knight(222, 71);
+        center(240, 117, TITLE, FG, TR("No saved games yet", "Сохранённых партий пока нет"));
+        center(240, 155, BODY, MUTED,
+               TR("After a game, press L or R to review it, then press Square to save.",
+                  "После партии нажмите L или R для просмотра, затем Квадрат."));
+        footer(0);
+        button(18, 248, CIRCLE, TR("Back", "Назад"));
+        return;
+    }
+    if (replay_loaded == ui.index)
+        board(&replay_game, 0);
+    else {
+        knight(118, 100);
+        center(136, 155, BODY, MUTED, TR("Cannot read this game", "Не удалось прочитать"));
+    }
+    char buf[40];
+    /* Only the newest SAVED_MAX games are opened; say when there are more. */
+    if (saved_total > saved_count)
+        snprintf(buf, sizeof(buf), TR("%d / %d of %d", "%d / %d из %d"), ui.index + 1,
+                 saved_count, saved_total);
+    else
+        snprintf(buf, sizeof(buf), "%d / %d", ui.index + 1, saved_count);
+    right(468, 14, BODY, MUTED, buf);
+    fit(284, 9, 468 - 8 - width(BODY, buf) - 284, TITLE, FG, TR("Saved games", "Сохранённые"));
+    int first = ui.index > 3 ? ui.index - 3 : 0;
+    for (int i = first; i < saved_count && i < first + 4; ++i) {
+        const SavedInfo *g = &saved_games[i];
+        int focus = i == ui.index, y = 44 + 48 * (i - first);
+        if (focus)
+            focus_row(SIDE_X, y, 208, 47);
+        char names[72];
+        snprintf(names, sizeof(names), "%s - %s", g->white, g->black);
+        fit(282, y + 4, 187, ITEM, focus ? FG : MUTED, names);
+        snprintf(buf, sizeof(buf), "%s   %d %s", g->date, (g->plies + 1) / 2,
+                 TR("moves", "ход."));
+        text(282, y + 25, BODY, MUTED, buf);
+        right(469, y + 25, BODY, FG, !strcmp(g->result, "1/2-1/2") ? "½-½" : g->result);
+    }
+    footer(SIDE_X);
+    int x = button(281, 248, CROSS, TR("Watch", "Смотреть"));
+    x = button(x, 248, TRIANGLE, TR("Delete", "Удалить"));
+    button(x, 248, CIRCLE, TR("Back", "Назад"));
 }
 
 static void game(const AppState *s) {
@@ -1163,6 +1227,9 @@ void render(const AppState *s) {
         break;
     case REVIEW:
         review(&s->pos);
+        break;
+    case SAVED:
+        saved_games_screen();
         break;
     case WAITING:
     case SEARCH:

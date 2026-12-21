@@ -1,5 +1,5 @@
 TARGET = psp-lichess
-OBJS = src/main.o src/screens.o src/draw.o src/assets.o src/network.o src/sign_in.o \
+OBJS = src/main.o src/screens.o src/draw.o src/assets.o src/network.o src/saved.o src/sign_in.o \
        src/third_party/qrcodegen.o src/core.o src/chess.o src/rtc_time.o src/game_options.o
 CFLAGS = -O2 -G0 -Wall -Wextra -Werror -std=gnu99 -MMD -MP
 CPPFLAGS += $(EXTRA_CPPFLAGS)
@@ -31,6 +31,8 @@ test:
 	./build/tests/core-test
 	$(HOST_CC) $(HOST_CFLAGS) -Isrc tests/lobby_test.c src/core.c src/chess.c src/game_options.c -o build/tests/lobby-test
 	./build/tests/lobby-test
+	$(HOST_CC) $(HOST_CFLAGS) -D_POSIX_C_SOURCE=200809L -Isrc tests/saved_test.c src/saved.c src/core.c src/chess.c -o build/tests/saved-test
+	./build/tests/saved-test
 ifeq ($(shell uname -s),Darwin)
 # Apple ld lacks --wrap. Give just the test caller and the broken libc their
 # corresponding symbol names. The PSP and Linux builds use the real linker flags.

@@ -6,6 +6,7 @@
 #include <pspdebug.h>
 #include <pspdisplay.h>
 #include <psppower.h>
+#include <psprtc.h>
 #include <psputility_sysparam.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,10 @@ UI ui = {.view = HOME,
          .sound = 1,
          .options = {OPPONENT_HUMAN, 1, 0, 1, 0}};
 static LocalGame local_game;
+SavedInfo saved_games[SAVED_MAX];
+int saved_count, saved_total, replay_loaded = -1;
+Position replay_game;
+static char saved_key[96];
 static View back_view;
 static View options_from;
 static int options_index;
@@ -158,6 +163,8 @@ static void deselect(void) {
     ui.targets = 0;
 }
 static void show(View view, int index) {
+    if (view != REVIEW)
+        ui.autoplay = 0;
     ui.view = view;
     ui.index = index;
     ui.hint_until = 0;
@@ -214,7 +221,8 @@ static void ask(Action action, const AppState *s) {
     back_view = ui.view;
     back_index = ui.index;
     int destructive = action == SIGN_OUT || action == RESIGN || action == ABORT ||
-                      action == END_LOCAL || action == RESTART || action == QUIT;
+                      action == END_LOCAL || action == RESTART || action == QUIT ||
+                      action == DELETE_SAVED;
     show(CONFIRM, destructive);
 }
 static void start_request(int type, int index, const AppState *s) {
@@ -275,7 +283,7 @@ static void request_done(const AppState *s) {
         notice(s->message, HOME, 0);
 }
 static void update(const AppState *s) {
-    if (ui.local)
+    if (ui.local || ui.replay)
         return;
     if ((ui.view == WAITING || ui.view == SEARCH) && !s->busy) {
         if (s->searching)
@@ -324,6 +332,118 @@ static void navigate(unsigned int key, int count) {
         else if (key & PSP_CTRL_DOWN)
             ui.index = (ui.index + 1) % count;
     }
+}
+/* Identifies a finished game, so one game is saved only once. */
+static void review_key(const AppState *s, char *key, size_t cap) {
+    const Position *p = &s->pos;
+    snprintf(key, cap, "%s|%s|%s|%d|%s", ui.local ? "local" : s->current.id, p->white, p->black,
+             p->ply, p->ply ? p->moves[p->ply - 1] : "");
+}
+static void load_preview(void) {
+    if (ui.index < 0 || ui.index >= saved_count || replay_loaded == ui.index)
+        return;
+    SavedInfo info;
+    replay_loaded =
+        saved_load(SAVED_DIR, saved_games[ui.index].file, &replay_game, &info) ? ui.index : -1;
+}
+static void open_saved(int index) {
+    ui.replay = 0;
+    saved_count = saved_list(SAVED_DIR, saved_games, SAVED_MAX, &saved_total);
+    replay_loaded = -1;
+    show(SAVED, index < saved_count ? index : saved_count > 0 ? saved_count - 1 : 0);
+    load_preview();
+}
+static void save_review(const AppState *s) {
+    const Position *p = &s->pos;
+    char key[sizeof(saved_key)];
+    review_key(s, key, sizeof(key));
+    ui.request = CMD_NONE;
+    if (!strcmp(key, saved_key)) {
+        notice(TR("This game is already saved.", "Эта партия уже сохранена."), REVIEW, ui.index);
+        return;
+    }
+    ScePspDateTime t;
+    memset(&t, 0, sizeof(t));
+    sceRtcGetCurrentClockLocalTime(&t);
+    char stamp[48], date[32], site[48] = "PSP";
+    snprintf(stamp, sizeof(stamp), "%04u%02u%02u-%02u%02u%02u", (unsigned)t.year,
+             (unsigned)t.month, (unsigned)t.day, (unsigned)t.hour, (unsigned)t.minute,
+             (unsigned)t.second);
+    snprintf(date, sizeof(date), "%04u.%02u.%02u", (unsigned)t.year, (unsigned)t.month,
+             (unsigned)t.day);
+    if (!ui.local && s->current.id[0])
+        snprintf(site, sizeof(site), "https://lichess.org/%s", s->current.id);
+    const char *white = ui.local ? TR("White", "Белые") : p->white;
+    const char *black = ui.local ? TR("Black", "Чёрные") : p->black;
+    if (saved_write(SAVED_DIR, stamp, date, p, white, black, site)) {
+        snprintf(saved_key, sizeof(saved_key), "%s", key);
+        ui.review_saved = 1;
+        sound(MENU_TONE);
+        notice(TR("Game saved. Watch it in Play > Saved games.",
+                  "Партия сохранена. Смотрите её в разделе Игра > Сохранённые партии."),
+               REVIEW, ui.index);
+    } else
+        notice(TR("Could not save the game on the memory stick.",
+                  "Не удалось сохранить партию на карте памяти."),
+               REVIEW, ui.index);
+}
+static void review_input(unsigned int key, const AppState *s) {
+    const Position *p = &s->pos;
+    if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
+        if (ui.replay) {
+            ui.replay = 0;
+            show(SAVED, replay_loaded >= 0 ? replay_loaded : 0);
+        } else
+            show(BOARD, 0);
+        return;
+    }
+    if (key & PSP_CTRL_SELECT) {
+        ui.flipped = !ui.flipped;
+        return;
+    }
+    if (key & PSP_CTRL_CROSS) {
+        ui.autoplay = !ui.autoplay;
+        if (ui.autoplay && ui.index >= p->ply)
+            ui.index = 0;
+        ui.autoplay_at = ui.now + 700;
+        return;
+    }
+    if ((key & PSP_CTRL_SQUARE) && !ui.replay) {
+        ui.autoplay = 0;
+        save_review(s);
+        return;
+    }
+    int before = ui.index;
+    if (key & PSP_CTRL_UP)
+        ui.index = 0;
+    else if (key & PSP_CTRL_DOWN)
+        ui.index = p->ply;
+    else if ((key & (PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER)) && ui.index > 0)
+        --ui.index;
+    else if ((key & (PSP_CTRL_RIGHT | PSP_CTRL_RTRIGGER)) && ui.index < p->ply)
+        ++ui.index;
+    if (ui.index != before)
+        ui.autoplay = 0;
+}
+static void saved_input(unsigned int key, const AppState *s) {
+    navigate(key, saved_count);
+    load_preview();
+    if (key & PSP_CTRL_CIRCLE) {
+        go_menu(s, SAVED_GAMES);
+        return;
+    }
+    if (!saved_count)
+        return;
+    if ((key & PSP_CTRL_CROSS) && replay_loaded == ui.index) {
+        ui.replay = 1;
+        ui.flipped = 0;
+        ui.review_saved = 1;
+        show(REVIEW, 0);
+    } else if (key & PSP_CTRL_CROSS)
+        notice(TR("This saved game cannot be read.", "Не удалось прочитать эту партию."), SAVED,
+               ui.index);
+    else if (key & PSP_CTRL_TRIANGLE)
+        ask(DELETE_SAVED, s);
 }
 static void menu_input(unsigned int key, const AppState *s) {
     if (ui.view == HOME && (key & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT))) {
@@ -397,6 +517,9 @@ static void menu_input(unsigned int key, const AppState *s) {
     case GUIDE:
         show(CONTROLS, 0);
         break;
+    case SAVED_GAMES:
+        open_saved(0);
+        break;
     default:
         ask(action, s);
         break;
@@ -428,6 +551,15 @@ static void confirm_input(unsigned int key, const AppState *s) {
         break;
     case QUIT:
         running = 0;
+        break;
+    case DELETE_SAVED:
+        if (back_index < saved_count && saved_delete(SAVED_DIR, saved_games[back_index].file))
+            open_saved(back_index);
+        else {
+            open_saved(back_index);
+            notice(TR("Could not delete the saved game.", "Не удалось удалить партию."), SAVED,
+                   ui.index);
+        }
         break;
     default: {
         int command = CMD_DRAW;
@@ -541,6 +673,9 @@ static void board_input(unsigned int key, const AppState *s) {
     if (p->ended) {
         if ((key & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) && p->ply && p->ply <= REVIEW_PLIES) {
             ui.moved_at = 0;
+            char key_text[sizeof(saved_key)];
+            review_key(s, key_text, sizeof(key_text));
+            ui.review_saved = !strcmp(key_text, saved_key);
             show(REVIEW, key & PSP_CTRL_LTRIGGER ? p->ply - 1 : 0);
         } else if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
             ui.local = 0;
@@ -670,18 +805,10 @@ static void input(unsigned int key, const AppState *s) {
         board_input(key, s);
         break;
     case REVIEW:
-        if (key & (PSP_CTRL_CIRCLE | PSP_CTRL_START))
-            show(BOARD, 0);
-        else if (key & PSP_CTRL_SELECT)
-            ui.flipped = !ui.flipped;
-        else if (key & PSP_CTRL_UP)
-            ui.index = 0;
-        else if (key & PSP_CTRL_DOWN)
-            ui.index = s->pos.ply;
-        else if ((key & (PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER)) && ui.index > 0)
-            --ui.index;
-        else if ((key & (PSP_CTRL_RIGHT | PSP_CTRL_RTRIGGER)) && ui.index < s->pos.ply)
-            ++ui.index;
+        review_input(key, s);
+        break;
+    case SAVED:
+        saved_input(key, s);
         break;
     case PREFERENCES:
         preferences_input(key, s);
@@ -778,6 +905,8 @@ int main(int argc, char **argv) {
         ui.now = milliseconds();
         if (ui.local)
             snapshot.pos = local_game.pos;
+        if (ui.replay)
+            snapshot.pos = replay_game;
         update(&snapshot);
         SceCtrlData pad;
         sceCtrlPeekBufferPositive(&pad, 1);
@@ -794,6 +923,18 @@ int main(int argc, char **argv) {
         input(pressed, &snapshot);
         if (ui.local)
             snapshot.pos = local_game.pos;
+        if (ui.replay)
+            snapshot.pos = replay_game;
+        int stepped = 0;
+        if (ui.view == REVIEW && ui.autoplay && (int)(ui.now - ui.autoplay_at) >= 0) {
+            if (ui.index < snapshot.pos.ply) {
+                ++ui.index;
+                sound(MOVE_TONE);
+                stepped = 1;
+            }
+            ui.autoplay = ui.index < snapshot.pos.ply;
+            ui.autoplay_at = ui.now + 1000;
+        }
         int animated =
             (ui.view == WAITING && !snapshot.login.address[0] && !snapshot.login.username[0]) ||
             ui.view == SEARCH || ui.now - ui.moved_at < 160;
@@ -802,7 +943,7 @@ int main(int argc, char **argv) {
                       (snapshot.pos.valid &&
                        (ui.view == PAUSE || ui.view == PREFERENCES || ui.view == CONFIRM)))) ||
                     ui.hint_until || (ui.view == NOTICE && snapshot.cooldown_until);
-        if (!drawn_at || pressed || animated || last_view != ui.view ||
+        if (!drawn_at || pressed || animated || stepped || last_view != ui.view ||
             memcmp(&snapshot, &last, sizeof(snapshot)) || (timed && ui.now - drawn_at >= 100) ||
             (ui.view == HOME && ui.now - drawn_at >= 1000) ||
             (snapshot.login.address[0] && ui.now - drawn_at >= 1000)) {
