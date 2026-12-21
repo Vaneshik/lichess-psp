@@ -30,7 +30,7 @@ UI ui = {.view = HOME,
          .options = {OPPONENT_HUMAN, 1, 0, 1, 0}};
 static LocalGame local_game;
 SavedInfo saved_games[SAVED_MAX];
-int saved_count, replay_loaded = -1;
+int saved_count, saved_total, replay_loaded = -1;
 Position replay_game;
 static char saved_key[96];
 static View back_view;
@@ -348,7 +348,7 @@ static void load_preview(void) {
 }
 static void open_saved(int index) {
     ui.replay = 0;
-    saved_count = saved_list(SAVED_DIR, saved_games, SAVED_MAX);
+    saved_count = saved_list(SAVED_DIR, saved_games, SAVED_MAX, &saved_total);
     replay_loaded = -1;
     show(SAVED, index < saved_count ? index : saved_count > 0 ? saved_count - 1 : 0);
     load_preview();

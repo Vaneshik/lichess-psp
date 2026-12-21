@@ -16,8 +16,10 @@ typedef struct {
 /* stamp names the file (e.g. "20261221-180412"); date is shown in the list. */
 int saved_write(const char *dir, const char *stamp, const char *date, const Position *game,
                 const char *white, const char *black, const char *site);
-/* Reads every .pgn file in dir, newest name first. Returns the count. */
-int saved_list(const char *dir, SavedInfo *list, int cap);
+/* Fills list with the newest readable games, newest first, and returns how
+ * many. Opens at most cap files plus a few spares for unreadable ones; total
+ * gets the number of .pgn files in dir. */
+int saved_list(const char *dir, SavedInfo *list, int cap, int *total);
 int saved_load(const char *dir, const char *file, Position *game, SavedInfo *info);
 int saved_parse(const char *text, Position *game, SavedInfo *info);
 int saved_delete(const char *dir, const char *file);

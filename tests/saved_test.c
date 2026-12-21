@@ -24,10 +24,11 @@ static void play(Position *p, const char *fen, const char *const *moves) {
 }
 static void clear_dir(void) {
     SavedInfo list[SAVED_MAX];
-    int n = saved_list(DIR_PATH, list, SAVED_MAX);
-    for (int i = 0; i < n; ++i)
-        assert(saved_delete(DIR_PATH, list[i].file));
-    assert(saved_list(DIR_PATH, list, SAVED_MAX) == 0);
+    int total, n;
+    while ((n = saved_list(DIR_PATH, list, SAVED_MAX, &total)) > 0)
+        for (int i = 0; i < n; ++i)
+            assert(saved_delete(DIR_PATH, list[i].file));
+    assert(total == 0);
 }
 
 int main(void) {
@@ -97,12 +98,34 @@ int main(void) {
     fputs("not a game", bad);
     fclose(bad);
     SavedInfo list[SAVED_MAX];
-    assert(saved_list(DIR_PATH, list, SAVED_MAX) == 2);
+    int total;
+    assert(saved_list(DIR_PATH, list, SAVED_MAX, &total) == 2 && total == 3);
     assert(!strcmp(list[0].file, "20261221-120000.pgn") &&
            !strcmp(list[1].file, "20261221-100000.pgn"));
-    assert(saved_list(DIR_PATH, list, 1) == 1 && !strcmp(list[0].file, "20261221-120000.pgn"));
+    assert(saved_list(DIR_PATH, list, 1, &total) == 1 && total == 3 &&
+           !strcmp(list[0].file, "20261221-120000.pgn"));
     remove(DIR_PATH "/20261221-140000.pgn");
     remove(DIR_PATH "/notes.txt");
+
+    /* Many saves: only the newest SAVED_MAX are opened and listed. */
+    for (int i = 0; i < SAVED_MAX + 30; ++i) {
+        char stamp[32];
+        snprintf(stamp, sizeof(stamp), "20270101-%06d", i);
+        assert(saved_write(DIR_PATH, stamp, "2027.01.01", &loaded, "a", "b", NULL));
+    }
+    assert(saved_list(DIR_PATH, list, SAVED_MAX, &total) == SAVED_MAX);
+    assert(total == SAVED_MAX + 30 + 2);
+    snprintf(info.file, sizeof(info.file), "20270101-%06d.pgn", SAVED_MAX + 29);
+    assert(!strcmp(list[0].file, info.file));
+    snprintf(info.file, sizeof(info.file), "20270101-%06d.pgn", 30);
+    assert(!strcmp(list[SAVED_MAX - 1].file, info.file));
+    /* An unreadable newest file is skipped and the next name fills its place. */
+    bad = fopen(DIR_PATH "/20991231-000000.pgn", "wb");
+    fputs("broken", bad);
+    fclose(bad);
+    assert(saved_list(DIR_PATH, list, SAVED_MAX, &total) == SAVED_MAX);
+    assert(total == SAVED_MAX + 33 && strcmp(list[0].file, "20991231-000000.pgn"));
+    remove(DIR_PATH "/20991231-000000.pgn");
 
     /* A file edited on Windows keeps working. */
     const char *crlf = "\xef\xbb\xbf[White \"W\"]\r\n[Result \"1-0\"]\r\n"
@@ -111,6 +134,6 @@ int main(void) {
     assert(!strcmp(info.white, "W"));
     clear_dir();
     puts("Saved-game checks passed: PGN tags and SAN, custom FEN, round trip, list order, bad "
-         "files.");
+         "files, many saves.");
     return 0;
 }

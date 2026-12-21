@@ -200,33 +200,42 @@ int saved_load(const char *dir, const char *file, Position *game, SavedInfo *inf
     snprintf(info->file, sizeof(info->file), "%s", file);
     return 1;
 }
-int saved_list(const char *dir, SavedInfo *list, int cap) {
+/* Opening a file on the memory stick costs 15-18 ms, so the list is chosen by
+ * name first (the names are save times) and only the newest files are opened.
+ * A few spare names stand in for files that turn out to be unreadable. */
+#define SPARE_NAMES 16
+static char names[SAVED_MAX + SPARE_NAMES][sizeof(((SavedInfo *)0)->file)];
+int saved_list(const char *dir, SavedInfo *list, int cap, int *total) {
+    *total = 0;
+    if (cap > SAVED_MAX)
+        cap = SAVED_MAX;
     DIR *d = opendir(dir);
     if (!d)
         return 0;
-    int count = 0;
+    int kept = 0, room = cap + SPARE_NAMES;
     struct dirent *entry;
     while ((entry = readdir(d))) {
         const char *name = entry->d_name;
         size_t len = strlen(name);
-        if (len < 5 || len >= sizeof(list->file) || strcmp(name + len - 4, ".pgn"))
+        if (len < 5 || len >= sizeof(names[0]) || strcmp(name + len - 4, ".pgn"))
             continue;
-        SavedInfo info;
-        if (!saved_load(dir, name, &scratch, &info))
-            continue;
-        /* Keep the newest names: stamps sort by time. */
-        int at = count;
-        while (at > 0 && strcmp(list[at - 1].file, info.file) < 0)
+        ++*total;
+        int at = kept;
+        while (at > 0 && strcmp(names[at - 1], name) < 0)
             --at;
-        if (at >= cap)
+        if (at >= room)
             continue;
-        int last = count < cap ? count : cap - 1;
-        memmove(&list[at + 1], &list[at], (size_t)(last - at) * sizeof(*list));
-        list[at] = info;
-        if (count < cap)
-            ++count;
+        int last = kept < room ? kept : room - 1;
+        memmove(names[at + 1], names[at], (size_t)(last - at) * sizeof(names[0]));
+        memcpy(names[at], name, len + 1);
+        if (kept < room)
+            ++kept;
     }
     closedir(d);
+    int count = 0;
+    for (int i = 0; i < kept && count < cap; ++i)
+        if (saved_load(dir, names[i], &scratch, &list[count]))
+            ++count;
     return count;
 }
 int saved_delete(const char *dir, const char *file) {

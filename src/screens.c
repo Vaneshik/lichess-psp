@@ -1038,10 +1038,15 @@ static void saved_games_screen(void) {
         knight(118, 100);
         center(136, 155, BODY, MUTED, TR("Cannot read this game", "Не удалось прочитать"));
     }
-    text(284, 9, TITLE, FG, TR("Saved games", "Сохранённые"));
     char buf[40];
-    snprintf(buf, sizeof(buf), "%d / %d", ui.index + 1, saved_count);
+    /* Only the newest SAVED_MAX games are opened; say when there are more. */
+    if (saved_total > saved_count)
+        snprintf(buf, sizeof(buf), TR("%d / %d of %d", "%d / %d из %d"), ui.index + 1,
+                 saved_count, saved_total);
+    else
+        snprintf(buf, sizeof(buf), "%d / %d", ui.index + 1, saved_count);
     right(468, 14, BODY, MUTED, buf);
+    fit(284, 9, 468 - 8 - width(BODY, buf) - 284, TITLE, FG, TR("Saved games", "Сохранённые"));
     int first = ui.index > 3 ? ui.index - 3 : 0;
     for (int i = first; i < saved_count && i < first + 4; ++i) {
         const SavedInfo *g = &saved_games[i];

@@ -73,7 +73,7 @@ typedef struct {
 } UI;
 extern UI ui;
 extern SavedInfo saved_games[SAVED_MAX];
-extern int saved_count, replay_loaded;
+extern int saved_count, saved_total, replay_loaded;
 extern Position replay_game;
 int menu_items(const AppState *s, MenuItem *items);
 void render(const AppState *s);
