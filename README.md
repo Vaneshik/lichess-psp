@@ -38,6 +38,10 @@ To **play online**, connect your PSP and phone to the same trusted Wi-Fi network
 Choose **Quick pairing** or **Play the computer**. Open **My games** to resume a game.
 The clock keeps running if you open the menu or leave an online game.
 
+After a game, press **L** or **R** to review it and **□** to save it. Saved games are
+PGN files in the `saves` folder next to `EBOOT.PBP`. Replay them in **Play → Saved games**:
+**✕** watches a game, **△** deletes it.
+
 ## Controls
 
 | Button | Action |
@@ -83,6 +87,11 @@ The clock keeps running if you open the menu or leave an online game.
 Выберите **Найти соперника** или **С компьютером**. Продолжить начатую
 партию можно в разделе **Мои партии**.
 В онлайн-партии часы продолжают идти, даже если открыть меню или выйти из игры.
+
+После партии нажмите **L** или **R**, чтобы посмотреть ходы, и **□**, чтобы сохранить
+партию. Партии сохраняются в формате PGN в папке `saves` рядом с `EBOOT.PBP`.
+Пересмотреть их можно в разделе **Игра → Сохранённые партии**: **✕** — смотреть,
+**△** — удалить.
 
 ### Управление
 
