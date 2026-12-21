@@ -2,6 +2,7 @@
 #define LICHESS_UI_H
 #include "app.h"
 #include "draw.h"
+#include "saved.h"
 
 typedef enum {
     HOME,
@@ -18,7 +19,8 @@ typedef enum {
     WAITING,
     SEARCH,
     NOTICE,
-    REVIEW
+    REVIEW,
+    SAVED
 } View;
 typedef enum {
     CONNECT,
@@ -41,6 +43,8 @@ typedef enum {
     FILE_LOGIN,
     INFO,
     GUIDE,
+    SAVED_GAMES,
+    DELETE_SAVED,
     QUIT
 } Action;
 typedef struct {
@@ -63,8 +67,14 @@ typedef struct {
     GameOptions options;
     int theme, show_targets, auto_flip, sound, circle_confirm, twelve_hour;
     int tab;
+    /* Review: replay is a saved game; autoplay steps one move per second. */
+    int replay, autoplay, review_saved;
+    unsigned int autoplay_at;
 } UI;
 extern UI ui;
+extern SavedInfo saved_games[SAVED_MAX];
+extern int saved_count, replay_loaded;
+extern Position replay_game;
 int menu_items(const AppState *s, MenuItem *items);
 void render(const AppState *s);
 #endif
